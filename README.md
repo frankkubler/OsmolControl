@@ -44,9 +44,11 @@ programs. Details, screenshots and troubleshooting: **[docs/MANUAL.md](docs/MANU
 - **Trainers:** anything that advertises the Bluetooth FTMS service (Wahoo, Elite, Tacx/Garmin,
   Saris, Zwift Hub, ThinkRider and others). Tested live with a ThinkRider X2 Max.
 - **Controllers:** ThinkRider V100 (tested live), VS100 and VS200; CYCPLUS BC2, Elite Square and
-  Shimano Di2 (D-Fly) from their published protocols. Controllers that send one fixed message
+  Shimano Di2 (D-Fly) from their published protocols; the right puck of a Zwift Click V2 (tested
+  live: **+** harder, **B** easier, no Zwift account). Controllers that send one fixed message
   per button press can be learned in the **Controllers** tab ([manual, section 7](docs/MANUAL.md#7-shift-controllers)).
-  Zwift Click/Play/Ride and other encrypted or two-way protocols are not supported yet.
+  The Zwift Click V2 left puck, the first Zwift Click, Zwift Play/Ride and other encrypted or
+  two-way protocols are not supported yet.
 - **MyWhoosh:** 5.7 and 6.2 tested, over LAN (Windows/macOS/other devices) and over Bluetooth
   on the same Linux PC.
 

@@ -20,7 +20,8 @@ follows the gear you are in.
   current smart trainer has it: Wahoo, Elite, Tacx/Garmin, Saris, JetBlack, Zwift Hub,
   ThinkRider and others. Trainers that only speak ANT+ are not supported.
 - **Optional: a shift controller.** ThinkRider virtual shifters (V100, VS100, VS200), CYCPLUS
-  BC2, Elite Square and Shimano Di2 are recognised out of the box; others can be taught to the
+  BC2, Elite Square, Shimano Di2 and the right puck of a Zwift Click V2 are recognised out of the
+  box; others can be taught to the
   app with a few button presses ([section 7](#7-shift-controllers)). Without one you shift with
   the on-screen buttons or the keyboard.
 - **Optional: a Bluetooth heart rate strap** (any standard one, e.g. Magene H303, Garmin HRM,
@@ -232,11 +233,14 @@ switch on the other one; the **Controllers** tab picks a specific one if several
 | CYCPLUS BC2 | Left button harder, right easier. |
 | Elite Square (smart frame) | Shift button 1 on either lever is harder, shift button 2 easier. |
 | Shimano Di2 (via the rear derailleur, name `RDR…`) | In Shimano E-TUBE, assign your shift buttons to **D-Fly channel 1** (harder) and **channel 2** (easier). If Bluetooth asks for a PIN, pair it in the system Bluetooth settings first. |
+| Zwift Click V2, right puck (name `Zwift Click`) | **+** is harder, **B** easier. No Zwift app or account needed. Press a button to wake it before the ride. The left puck is locked to Zwift's own app and is left alone. Tested live on Linux. |
 
-Only the ThinkRider V100 has been tested with real hardware; the others follow the published
-behaviour of the open-source BikeControl app. Please report whether yours works.
+Only the ThinkRider V100 and the Zwift Click V2 right puck have been tested with real hardware;
+the others follow the published behaviour of the open-source BikeControl app. Please report
+whether yours works.
 
-Not supported yet: Zwift Click, Zwift Play, Zwift Ride and the Zwift Cog setup, SRAM AXS,
+Not supported yet: the Zwift Click V2 left puck, the first Zwift Click, Zwift Play, Zwift Ride
+and the Zwift Cog setup, SRAM AXS,
 L-TWOO, Wheeltop and Wahoo KICKR Bike. They use encrypted or two-way protocols, or the
 controller is also the trainer, and need dedicated code.
 
