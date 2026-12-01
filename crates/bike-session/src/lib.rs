@@ -431,7 +431,13 @@ fn controller_events(
                 }
                 Some("disconnected") => {
                     status.send_modify(|s| s.controller.connected = false);
-                    log(&status, "Controller disconnected; reconnecting...");
+                    match e["error"].as_str() {
+                        Some(error) => log(
+                            &status,
+                            format!("Controller disconnected ({error}); reconnecting..."),
+                        ),
+                        None => log(&status, "Controller disconnected; reconnecting..."),
+                    }
                 }
                 Some("controller_action") => {
                     let action = match e["action"].as_str() {
@@ -982,6 +988,8 @@ mod tests {
             shift_up_hex: up.into(),
             shift_down_hex: "02".into(),
             buttons: None,
+            manufacturer: None,
+            handshake: None,
             evidence: String::new(),
         };
         assert!(read_controllers(&path).is_ok_and(|p| p.is_empty()));

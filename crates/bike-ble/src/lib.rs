@@ -1,10 +1,12 @@
-//! Cross-platform BLE central adapter. Read-only except the `trainer` module.
+//! Cross-platform BLE central adapter. Read-only except the `trainer` module and a controller
+//! profile's handshake, which goes only to a vendor-specific characteristic.
 use anyhow::{Context, Result, anyhow, bail};
-use bike_core::{PacketMap, RetryBudget};
+use bike_core::{HandshakeFrame, PacketMap, RetryBudget};
 use bike_protocol::Action;
 use btleplug::{
     api::{
         Central, CharPropFlags, Manager as _, Peripheral as _, PeripheralProperties, ScanFilter,
+        WriteType,
     },
     platform::{Adapter, Manager},
 };
@@ -21,7 +23,8 @@ pub use btleplug::platform::Peripheral;
 
 type NotificationStream =
     std::pin::Pin<Box<dyn futures::Stream<Item = btleplug::api::ValueNotification> + Send>>;
-// A deliberately read-only seam: mock tests cannot accidentally send resistance writes.
+// A deliberately narrow seam: mock tests cannot accidentally send resistance writes. Its one
+// write, `greet`, is reached only through `handshake`, which refuses standard characteristics.
 trait Link: Send + Sync {
     fn label(&self) -> String;
     fn chars(&self) -> Vec<btleplug::api::Characteristic>;
@@ -34,6 +37,11 @@ trait Link: Send + Sync {
         c: &'a btleplug::api::Characteristic,
     ) -> impl Future<Output = btleplug::Result<()>> + Send + 'a;
     fn stream(&self) -> impl Future<Output = btleplug::Result<NotificationStream>> + Send;
+    fn greet<'a>(
+        &'a self,
+        c: &'a btleplug::api::Characteristic,
+        bytes: &'a [u8],
+    ) -> impl Future<Output = btleplug::Result<()>> + Send + 'a;
 }
 impl Link for Peripheral {
     fn label(&self) -> String {
@@ -62,6 +70,18 @@ impl Link for Peripheral {
     }
     fn stream(&self) -> impl Future<Output = btleplug::Result<NotificationStream>> + Send {
         self.notifications()
+    }
+    fn greet<'a>(
+        &'a self,
+        c: &'a btleplug::api::Characteristic,
+        bytes: &'a [u8],
+    ) -> impl Future<Output = btleplug::Result<()>> + Send + 'a {
+        let kind = if c.properties.contains(CharPropFlags::WRITE_WITHOUT_RESPONSE) {
+            WriteType::WithoutResponse
+        } else {
+            WriteType::WithResponse
+        };
+        self.write(c, bytes, kind)
     }
 }
 #[derive(Default)]
@@ -219,7 +239,9 @@ pub async fn find_known_controller(
     for (p, props) in scan_devices(a, seconds).await? {
         let services: Vec<String> = props.services.iter().map(Uuid::to_string).collect();
         let name = props.local_name.unwrap_or_default();
-        if let Some(profile) = bike_core::controller_profile(profiles, &name, &services) {
+        if let Some(profile) =
+            bike_core::controller_profile(profiles, &name, &services, &props.manufacturer_data)
+        {
             let name = if name.is_empty() {
                 p.id().to_string()
             } else {
@@ -236,6 +258,7 @@ pub struct Nearby {
     pub peripheral: Peripheral,
     pub name: String,
     pub services: Vec<String>,
+    pub manufacturer: std::collections::HashMap<u16, Vec<u8>>,
     pub rssi: Option<i16>,
 }
 /// One bounded scan; named devices only, strongest signal first.
@@ -247,6 +270,7 @@ pub async fn nearby(a: &Adapter, seconds: u64) -> Result<Vec<Nearby>> {
                 peripheral: p,
                 name,
                 services: props.services.iter().map(Uuid::to_string).collect(),
+                manufacturer: props.manufacturer_data,
                 rssi: props.rssi,
             });
         }
@@ -373,6 +397,41 @@ fn wants_subscription(c: &btleplug::api::Characteristic, custom: Option<Uuid>) -
     };
     (standard || custom == Some(c.uuid)) && notifies(c)
 }
+/// A profile's handshake as UUIDs: where to write, and the reply characteristics to subscribe to
+/// first. Only vendor-specific characteristics are accepted, so a profile can never write to a
+/// standard one such as a trainer's control point.
+struct Greeting<'a> {
+    target: Uuid,
+    replies: Vec<Uuid>,
+    bytes: &'a [u8],
+}
+fn greeting(h: &HandshakeFrame) -> Result<Greeting<'_>> {
+    let parse = |s: &str| Uuid::parse_str(s).with_context(|| format!("handshake UUID {s:?}"));
+    let target = parse(&h.characteristic)?;
+    if standard_id(target).is_some() {
+        bail!("refusing a handshake to standard characteristic {target}; only vendor ones");
+    }
+    let replies = h.replies.iter().map(|r| parse(r)).collect::<Result<_>>()?;
+    Ok(Greeting {
+        target,
+        replies,
+        bytes: &h.bytes,
+    })
+}
+async fn handshake(p: &impl Link, greeting: &Greeting<'_>) -> Result<()> {
+    let writable = CharPropFlags::WRITE | CharPropFlags::WRITE_WITHOUT_RESPONSE;
+    let Some(c) = p
+        .chars()
+        .into_iter()
+        .find(|c| c.uuid == greeting.target && c.properties.intersects(writable))
+    else {
+        bail!(
+            "handshake characteristic {} not found or not writable",
+            greeting.target
+        );
+    };
+    bounded("handshake", p.greet(&c, greeting.bytes)).await
+}
 async fn session(
     p: &impl Link,
     tx: &Events,
@@ -388,12 +447,20 @@ async fn session(
         .map(|m| Uuid::parse_str(&m.characteristic))
         .transpose()
         .context("controller characteristic UUID")?;
+    let greeting = mapping
+        .and_then(|m| m.handshake.as_ref())
+        .map(greeting)
+        .transpose()?;
     let mut notifications = bounded("notification stream", p.stream()).await?;
     let mut count = 0;
     let mut has_measurements = false;
     let mut custom_found = false;
     for c in p.chars() {
-        if wants_subscription(&c, custom) {
+        let reply = greeting
+            .as_ref()
+            .is_some_and(|g| g.replies.contains(&c.uuid))
+            && notifies(&c);
+        if wants_subscription(&c, custom) || reply {
             bounded("subscribe", p.listen(&c)).await?;
             count += 1;
             has_measurements |= standard_id(c.uuid).is_some_and(|id| MEASUREMENTS.contains(&id));
@@ -407,6 +474,10 @@ async fn session(
         bail!(
             "no supported measurement subscriptions; inspect device and supply a verified mapping for vendor events"
         );
+    }
+    // Some controllers (Zwift's) stay silent until greeted, once everything is subscribed.
+    if let Some(g) = &greeting {
+        handshake(p, g).await?;
     }
     signals.connected_at = Some(tokio::time::Instant::now());
     if let Some(ready) = &signals.ready {
@@ -549,7 +620,7 @@ mod tests {
     use super::*;
     use btleplug::api::{Characteristic, ValueNotification};
     use std::sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     };
     #[derive(Default)]
@@ -560,6 +631,29 @@ mod tests {
         subscriptions: AtomicUsize,
         fail: AtomicBool,
         hang: AtomicBool,
+        /// Offer a Zwift Click V2's characteristics instead of a trainer's.
+        zwift: AtomicBool,
+        /// Subscriptions and writes, in order: "listen <uuid>" or "greet <uuid> <hex>".
+        log: Mutex<Vec<String>>,
+    }
+    fn zwift_chars() -> Vec<Characteristic> {
+        let c = |n: u128, properties| Characteristic {
+            uuid: Uuid::from_u128((n << 96) | 0x19ca_4651_86e5_fa29_dcdd_09d1),
+            service_uuid: Uuid::from_u128(0x0000fc82_0000_1000_8000_00805f9b34fb),
+            properties,
+            descriptors: Default::default(),
+        };
+        vec![
+            c(2, CharPropFlags::NOTIFY),
+            c(3, CharPropFlags::WRITE_WITHOUT_RESPONSE),
+            c(4, CharPropFlags::READ | CharPropFlags::INDICATE),
+            Characteristic {
+                uuid: Uuid::from_u128(0x00002a19_0000_1000_8000_00805f9b34fb),
+                service_uuid: Uuid::from_u128(0x0000180f_0000_1000_8000_00805f9b34fb),
+                properties: CharPropFlags::READ | CharPropFlags::NOTIFY,
+                descriptors: Default::default(),
+            },
+        ]
     }
     #[derive(Clone, Default)]
     struct Mock(Arc<State>);
@@ -576,7 +670,11 @@ mod tests {
             "synthetic-trainer".into()
         }
         fn chars(&self) -> Vec<Characteristic> {
-            vec![characteristic()]
+            if self.0.zwift.load(Ordering::SeqCst) {
+                zwift_chars()
+            } else {
+                vec![characteristic()]
+            }
         }
         async fn is_up(&self) -> btleplug::Result<bool> {
             Ok(self.0.up.load(Ordering::SeqCst))
@@ -600,8 +698,22 @@ mod tests {
         async fn discover(&self) -> btleplug::Result<()> {
             Ok(())
         }
-        async fn listen<'a>(&'a self, _: &'a Characteristic) -> btleplug::Result<()> {
+        async fn listen<'a>(&'a self, c: &'a Characteristic) -> btleplug::Result<()> {
             self.0.subscriptions.fetch_add(1, Ordering::SeqCst);
+            self.0
+                .log
+                .lock()
+                .unwrap()
+                .push(format!("listen {}", c.uuid));
+            Ok(())
+        }
+        async fn greet<'a>(
+            &'a self,
+            c: &'a Characteristic,
+            bytes: &'a [u8],
+        ) -> btleplug::Result<()> {
+            let line = format!("greet {} {}", c.uuid, bike_protocol::hex(bytes));
+            self.0.log.lock().unwrap().push(line);
             Ok(())
         }
         async fn stream(&self) -> btleplug::Result<NotificationStream> {
@@ -613,6 +725,68 @@ mod tests {
                 .chain(futures::stream::pending()),
             ))
         }
+    }
+    fn click_v2_map() -> PacketMap {
+        let profile = bike_core::builtin_controllers()
+            .into_iter()
+            .find(|p| p.label.starts_with("Zwift Click V2"))
+            .unwrap();
+        profile.packet_map().unwrap()
+    }
+    #[tokio::test(start_paused = true)]
+    async fn click_v2_is_greeted_after_subscribing() {
+        let p = Mock::default();
+        p.0.zwift.store(true, Ordering::SeqCst);
+        let (tx, mut events) = mpsc::channel(32);
+        let (stop, rx) = watch::channel(false);
+        let job = tokio::spawn(monitor_link(
+            p.clone(),
+            tx,
+            Some(click_v2_map()),
+            None,
+            rx,
+            None,
+        ));
+        loop {
+            if events.recv().await.unwrap()["event"] == "connected" {
+                break;
+            }
+        }
+        stop.send(true).unwrap();
+        job.await.unwrap().unwrap();
+        // Buttons and the reply channel, never battery; then RideOn 02 03, without response.
+        assert_eq!(
+            *p.0.log.lock().unwrap(),
+            vec![
+                "listen 00000002-19ca-4651-86e5-fa29dcdd09d1",
+                "listen 00000004-19ca-4651-86e5-fa29dcdd09d1",
+                "greet 00000003-19ca-4651-86e5-fa29dcdd09d1 526964654f6e0203",
+            ]
+        );
+    }
+    #[tokio::test(start_paused = true)]
+    async fn handshake_to_a_standard_characteristic_is_refused() {
+        let p = Mock::default();
+        let mut map = click_v2_map();
+        map.characteristic = characteristic().uuid.to_string();
+        if let Some(h) = map.handshake.as_mut() {
+            // A trainer's FTMS control point.
+            h.characteristic = "00002ad9-0000-1000-8000-00805f9b34fb".into();
+        }
+        let (tx, _events) = mpsc::channel(32);
+        let (_stop, mut rx) = watch::channel(false);
+        let mut signals = SessionSignals::default();
+        let error = session(&p, &tx, Some(&map), None, &mut rx, &mut signals)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("refusing a handshake"));
+        assert!(
+            p.0.log
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|l| !l.starts_with("greet"))
+        );
     }
     #[test]
     fn mapped_controller_skips_battery() {

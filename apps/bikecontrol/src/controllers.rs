@@ -43,7 +43,8 @@ enum Step {
         from: usize,
     },
     Review {
-        profile: ControllerProfile,
+        // Boxed: a profile is much larger than the other steps.
+        profile: Box<ControllerProfile>,
         prefix: String,
     },
     Failed(String),
@@ -202,7 +203,8 @@ impl ControllersTab {
         }
         ui.label(
             RichText::new(
-                "Zwift Click, Play and Ride, SRAM AXS and others with encrypted or two-way \
+                "Zwift Click V2: the right puck works (+ harder, B easier); its left puck, the \
+                 first Zwift Click, Play and Ride, SRAM AXS and others with encrypted or two-way \
                  protocols are not supported yet.",
             )
             .color(MUTED),
@@ -283,8 +285,12 @@ fn wizard(
             let profiles = bike_core::builtin_controllers();
             let mut chosen = None;
             for device in found.iter() {
-                let known =
-                    bike_core::controller_profile(&profiles, &device.name, &device.services);
+                let known = bike_core::controller_profile(
+                    &profiles,
+                    &device.name,
+                    &device.services,
+                    &device.manufacturer,
+                );
                 ui.horizontal(|ui| {
                     if ui.button(&device.name).clicked() {
                         chosen = Some(device.clone());
@@ -352,7 +358,10 @@ fn wizard(
                     {
                         Ok(profile) => {
                             let prefix = profile.name_prefixes.concat();
-                            Step::Review { profile, prefix }
+                            Step::Review {
+                                profile: Box::new(profile),
+                                prefix,
+                            }
                         }
                         Err(e) => Step::Failed(e),
                     },
@@ -378,7 +387,7 @@ fn wizard(
                 ui.end_row();
             });
             if ui.button("Save and use it").clicked() {
-                let mut profile = profile.clone();
+                let mut profile = (**profile).clone();
                 profile.label = profile.label.trim().to_owned();
                 profile.name_prefixes = vec![prefix.trim().to_owned()];
                 let label = profile.label.clone();

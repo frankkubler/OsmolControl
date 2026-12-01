@@ -1,7 +1,7 @@
 //! Transport-independent lifecycle and exact packet mapping.
 use bike_protocol::Action;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 /// User-visible product name (also advertised to MyWhoosh). The command stays `bikectl`.
 pub const APP_NAME: &str = "OsmolControl";
@@ -22,6 +22,10 @@ pub struct ControllerProfile {
     /// Advertised service UUIDs, for controllers whose name varies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<String>,
+    /// Manufacturer data the advertisement must also carry, for devices that share a name and
+    /// services with others (the two pucks of a Zwift Click V2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manufacturer: Option<ManufacturerData>,
     pub characteristic: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub shift_up_hex: String,
@@ -29,9 +33,64 @@ pub struct ControllerProfile {
     pub shift_down_hex: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buttons: Option<ButtonMap>,
+    /// A message written once subscribed, for controllers that stay silent until greeted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handshake: Option<Handshake>,
     /// Where the frames come from (a capture, a document); optional for user profiles.
     #[serde(default)]
     pub evidence: String,
+}
+/// Manufacturer-specific advertisement data: the Bluetooth company identifier and the first
+/// bytes of its data.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManufacturerData {
+    pub company: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub data_prefix_hex: String,
+}
+impl ManufacturerData {
+    fn matches(&self, advertised: &HashMap<u16, Vec<u8>>) -> bool {
+        let Ok(prefix) = bike_protocol::unhex(&self.data_prefix_hex) else {
+            return false;
+        };
+        advertised
+            .get(&self.company)
+            .is_some_and(|data| data.starts_with(&prefix))
+    }
+}
+/// The one write a controller connection makes: `hex`, written to a vendor-specific
+/// `characteristic` once the button characteristic and every `replies` characteristic are
+/// subscribed. The BLE layer refuses standard Bluetooth characteristics (a trainer's control
+/// point), so a profile can never steer a trainer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handshake {
+    pub characteristic: String,
+    pub hex: String,
+    /// Characteristics the device answers on, subscribed before writing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<String>,
+}
+impl Handshake {
+    fn frame(&self) -> Result<HandshakeFrame, String> {
+        let bytes = bike_protocol::unhex(&self.hex).map_err(|e| format!("handshake: {e}"))?;
+        if bytes.is_empty() {
+            return Err("handshake: hex must not be empty".into());
+        }
+        Ok(HandshakeFrame {
+            characteristic: self.characteristic.clone(),
+            bytes,
+            replies: self.replies.clone(),
+        })
+    }
+}
+/// A [`Handshake`] with its bytes decoded, carried by a [`PacketMap`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandshakeFrame {
+    pub characteristic: String,
+    pub bytes: Vec<u8>,
+    pub replies: Vec<String>,
 }
 /// Button-state decoding: a press is a button going from released to pressed.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -54,15 +113,28 @@ pub struct ButtonBits {
     pub value: Option<String>,
 }
 impl ControllerProfile {
-    pub fn matches(&self, name: &str, services: &[String]) -> bool {
+    /// Whether an advertisement is this controller: its name or a service, and the
+    /// manufacturer data when the profile asks for it.
+    pub fn matches(
+        &self,
+        name: &str,
+        services: &[String],
+        manufacturer: &HashMap<u16, Vec<u8>>,
+    ) -> bool {
         let name = name.to_lowercase();
-        self.name_prefixes
+        let identified = self
+            .name_prefixes
             .iter()
             .any(|p| !p.is_empty() && name.starts_with(&p.to_lowercase()))
             || self
                 .services
                 .iter()
-                .any(|s| services.iter().any(|a| a.eq_ignore_ascii_case(s)))
+                .any(|s| services.iter().any(|a| a.eq_ignore_ascii_case(s)));
+        identified
+            && self
+                .manufacturer
+                .as_ref()
+                .is_none_or(|m| m.matches(manufacturer))
     }
     /// Whether the profile can be used: a label, something to match and a valid decoder.
     pub fn check(&self) -> Result<(), String> {
@@ -77,6 +149,10 @@ impl ControllerProfile {
         {
             return Err(format!("{}: name_prefixes must not be empty", self.label));
         }
+        if let Some(m) = &self.manufacturer {
+            bike_protocol::unhex(&m.data_prefix_hex)
+                .map_err(|e| format!("{}: manufacturer data_prefix_hex: {e}", self.label))?;
+        }
         self.packet_map()
             .map(|_| ())
             .map_err(|e| format!("{}: {e}", self.label))
@@ -87,7 +163,8 @@ impl ControllerProfile {
         } else {
             self.evidence.clone()
         };
-        match &self.buttons {
+        let handshake = self.handshake.as_ref().map(Handshake::frame).transpose()?;
+        let map = match &self.buttons {
             None => PacketMap::new(ControllerMap {
                 characteristic: self.characteristic.clone(),
                 shift_up_hex: self.shift_up_hex.clone(),
@@ -112,9 +189,11 @@ impl ControllerProfile {
                         ignore_first: b.ignore_first_frame,
                         seen: false,
                     },
+                    handshake: None,
                 })
             }
-        }
+        }?;
+        Ok(PacketMap { handshake, ..map })
     }
 }
 /// Pressed when byte `byte` equals `value`.
@@ -145,6 +224,8 @@ pub fn builtin_controllers() -> Vec<ControllerProfile> {
             shift_up_hex: "f3050301fc".into(),
             shift_down_hex: "f3050300fb".into(),
             buttons: None,
+            manufacturer: None,
+            handshake: None,
             evidence: "docs/devices/v100.md (captures, fw V1.0.5)".into(),
         },
         ControllerProfile {
@@ -160,6 +241,8 @@ pub fn builtin_controllers() -> Vec<ControllerProfile> {
                 shift_down: vec![byte_is(7, 0x01)],
                 ignore_first_frame: false,
             }),
+            manufacturer: None,
+            handshake: None,
             evidence: "protocol as in OpenBikeControl's BikeControl (cycplus_bc2)".into(),
         },
         ControllerProfile {
@@ -175,6 +258,8 @@ pub fn builtin_controllers() -> Vec<ControllerProfile> {
                 shift_down: vec![bit(6, 0x01), bit(4, 0x01)],
                 ignore_first_frame: true,
             }),
+            manufacturer: None,
+            handshake: None,
             evidence: "protocol as in OpenBikeControl's BikeControl (elite_square)".into(),
         },
         ControllerProfile {
@@ -194,9 +279,59 @@ pub fn builtin_controllers() -> Vec<ControllerProfile> {
                 shift_down: vec![bit(2, 0x70)],
                 ignore_first_frame: true,
             }),
+            manufacturer: None,
+            handshake: None,
             evidence: "protocol as in OpenBikeControl's BikeControl (shimano_di2)".into(),
         },
+        zwift_click_v2_right(),
     ]
+}
+/// Zwift's vendor characteristics: `00000002` async (notify), `00000003` sync RX (write) and
+/// `00000004` sync TX (indicate), under the Zwift service FC82.
+fn zwift_characteristic(n: u8) -> String {
+    format!("0000000{n}-19ca-4651-86e5-fa29dcdd09d1")
+}
+/// The right puck of a Zwift Click V2. Zwift locks only the left puck to its own app; the right
+/// one answers a plain "RideOn" and then reports its buttons, so its "+" shifts harder and "B"
+/// easier with no Zwift account. Both pucks are named "Zwift Click" and advertise FC82; the
+/// first byte of Zwift's manufacturer data (company 0x094A) tells them apart: 0x0A right,
+/// 0x0B left.
+///
+/// Button frames on the async characteristic: `23 08 <varint>`, the varint a bitmap where a
+/// pressed button reads 0. At rest it is `ff ff ff ff 0f`, five bytes, so every bit has a fixed
+/// place: "+" is bit 0x1000 (frame byte 3, 0x20), "B" bit 0x20 (frame byte 2, 0x20).
+fn zwift_click_v2_right() -> ControllerProfile {
+    // Pressed when the frame starts 23 08 and the masked bit (byte `byte`, `mask`) is clear.
+    let pressed = |byte: usize, mask: u8| ButtonBits {
+        mask: format!("ffff{}{mask:02x}", "00".repeat(byte - 2)),
+        value: Some(format!("2308{}00", "00".repeat(byte - 2))),
+    };
+    ControllerProfile {
+        label: "Zwift Click V2, right puck (+ harder, B easier)".into(),
+        name_prefixes: vec!["Zwift Click".into()],
+        services: vec!["0000fc82-0000-1000-8000-00805f9b34fb".into()],
+        manufacturer: Some(ManufacturerData {
+            company: 0x094a,
+            data_prefix_hex: "0a".into(),
+        }),
+        characteristic: zwift_characteristic(2),
+        shift_up_hex: String::new(),
+        shift_down_hex: String::new(),
+        buttons: Some(ButtonMap {
+            shift_up: vec![pressed(3, 0x20)],
+            shift_down: vec![pressed(2, 0x20)],
+            ignore_first_frame: false,
+        }),
+        handshake: Some(Handshake {
+            characteristic: zwift_characteristic(3),
+            // "RideOn" 02 03; the puck answers the same bytes on sync TX.
+            hex: "526964654f6e0203".into(),
+            replies: vec![zwift_characteristic(4)],
+        }),
+        evidence: "docs/devices/zwift-click-v2.md (capture of a right puck, 2026-12-01); \
+                   protocol as in OpenBikeControl's BikeControl (zwift_clickv2)"
+            .into(),
+    }
 }
 /// Parse user profiles (a JSON array of [`ControllerProfile`]) and check each can decode.
 pub fn parse_controllers(json: &str) -> Result<Vec<ControllerProfile>, String> {
@@ -207,13 +342,17 @@ pub fn parse_controllers(json: &str) -> Result<Vec<ControllerProfile>, String> {
     }
     Ok(profiles)
 }
-/// The first profile matching the advertised name or services.
+/// The first profile matching the advertised name or services (and manufacturer data, for
+/// profiles that ask for it).
 pub fn controller_profile<'a>(
     profiles: &'a [ControllerProfile],
     name: &str,
     services: &[String],
+    manufacturer: &HashMap<u16, Vec<u8>>,
 ) -> Option<&'a ControllerProfile> {
-    profiles.iter().find(|p| p.matches(name, services))
+    profiles
+        .iter()
+        .find(|p| p.matches(name, services, manufacturer))
 }
 
 /// A name prefix for a learned controller: the advertised name without its trailing serial
@@ -275,6 +414,8 @@ pub fn learn_profile(
         shift_up_hex: bike_protocol::hex(up),
         shift_down_hex: bike_protocol::hex(down),
         buttons: None,
+        manufacturer: None,
+        handshake: None,
         evidence: format!("learned in {APP_NAME} from {name}"),
     };
     profile.check()?;
@@ -314,6 +455,8 @@ pub struct ControllerMap {
 pub struct PacketMap {
     pub characteristic: String,
     decoder: Decoder,
+    /// Written once the controller is subscribed; see [`Handshake`].
+    pub handshake: Option<HandshakeFrame>,
 }
 #[derive(Debug, Clone)]
 enum Decoder {
@@ -375,6 +518,7 @@ impl PacketMap {
                 up: Vec::new(),
                 down: Vec::new(),
             },
+            handshake: None,
         }
     }
     pub fn new(config: ControllerMap) -> Result<Self, String> {
@@ -389,6 +533,7 @@ impl PacketMap {
         Ok(Self {
             characteristic: config.characteristic,
             decoder: Decoder::Frames { up, down },
+            handshake: None,
         })
     }
     /// Click frames: each matching packet is one click. Button states: one click per button
@@ -499,16 +644,20 @@ mod tests {
         for p in &builtin {
             assert!(p.packet_map().is_ok(), "{}", p.label);
         }
-        let Some(v100) = controller_profile(&builtin, "Think VS01-0001234", &[]) else {
+        let Some(v100) = controller_profile(&builtin, "Think VS01-0001234", &[], &HashMap::new())
+        else {
             panic!("V100 not matched")
         };
         assert!(v100.label.contains("V100") && v100.label.contains("VS200"));
         // The VS200 advertises the same name in capitals.
         assert_eq!(
-            controller_profile(&builtin, "THINK VS01-0000285", &[]).map(|p| &p.label),
+            controller_profile(&builtin, "THINK VS01-0000285", &[], &HashMap::new())
+                .map(|p| &p.label),
             Some(&v100.label)
         );
-        assert!(controller_profile(&builtin, "Think X222- 0001234", &[]).is_none());
+        assert!(
+            controller_profile(&builtin, "Think X222- 0001234", &[], &HashMap::new()).is_none()
+        );
         let Ok(mut m) = v100.packet_map() else {
             panic!("invalid V100 map")
         };
@@ -525,14 +674,14 @@ mod tests {
         let Ok(profiles) = parse_controllers(json) else {
             panic!("valid profile rejected")
         };
-        let Some(p) = controller_profile(&profiles, "ACME-42", &[]) else {
+        let Some(p) = controller_profile(&profiles, "ACME-42", &[], &HashMap::new()) else {
             panic!("user profile not matched")
         };
         let Ok(mut m) = p.packet_map() else {
             panic!("user profile map rejected")
         };
         assert_eq!(m.decode(&[0x01, 0x01]), Some(Action::ShiftUp));
-        assert!(controller_profile(&profiles, "Other", &[]).is_none());
+        assert!(controller_profile(&profiles, "Other", &[], &HashMap::new()).is_none());
         let same_frames = json.replace("0102", "0101");
         assert!(parse_controllers(&same_frames).is_err());
         let no_prefix = json.replace(r#"["ACME-"]"#, "[]");
@@ -580,6 +729,121 @@ mod tests {
             .iter()
             .map(|f| m.decode(&bike_protocol::unhex(f).unwrap_or_default()))
             .collect()
+    }
+    /// Zwift's manufacturer data as each Click V2 puck advertised it in the 2026-12-01 capture.
+    fn zwift_puck(first: u8) -> HashMap<u16, Vec<u8>> {
+        HashMap::from([(0x094a, vec![first, 0x25, 0x25])])
+    }
+    #[test]
+    fn zwift_click_v2_right_puck_only() {
+        let profiles = builtin_controllers();
+        let fc82 = vec!["0000fc82-0000-1000-8000-00805f9b34fb".to_owned()];
+        let label = |m: &HashMap<u16, Vec<u8>>| {
+            controller_profile(&profiles, "Zwift Click", &fc82, m).map(|p| p.label.clone())
+        };
+        assert!(label(&zwift_puck(0x0a)).is_some_and(|l| l.starts_with("Zwift Click V2")));
+        // The left puck is locked to Zwift's app, and an unknown or missing payload is not it.
+        assert_eq!(label(&zwift_puck(0x0b)), None);
+        assert_eq!(label(&zwift_puck(0x09)), None);
+        assert_eq!(label(&HashMap::new()), None);
+        assert_eq!(label(&HashMap::from([(0x0059, vec![0x0a])])), None);
+    }
+    #[test]
+    fn zwift_click_v2_plus_is_harder_and_b_easier() {
+        let mut m = builtin("Zwift Click V2");
+        // Captured from a right puck: "+" pressed (reported twice), released (repeated), "B",
+        // then the two diamond buttons that do not shift.
+        let got = decode_all(
+            &mut m,
+            &[
+                "2308ffdfffff0f",
+                "2308ffdfffff0f",
+                "2308ffffffff0f",
+                "2308ffffffff0f",
+                "2308dfffffff0f",
+                "2308ffffffff0f",
+                "2308bfffffff0f",
+                "2308fffeffff0f",
+                "2308ffffffff0f",
+                "2308ffdfffff0f",
+            ],
+        );
+        assert_eq!(
+            got,
+            vec![
+                Some(Action::ShiftUp),
+                None,
+                None,
+                None,
+                Some(Action::ShiftDown),
+                None,
+                None,
+                None,
+                None,
+                Some(Action::ShiftUp),
+            ]
+        );
+    }
+    #[test]
+    fn zwift_click_v2_ignores_other_messages() {
+        let mut m = builtin("Zwift Click V2");
+        // A different message type with the same bytes cleared, and short frames.
+        let got = decode_all(&mut m, &["1908000000000f", "2308", "23", ""]);
+        assert_eq!(got, vec![None, None, None, None]);
+    }
+    #[test]
+    fn zwift_click_v2_greets_with_ride_on() {
+        let m = builtin("Zwift Click V2");
+        let Some(h) = &m.handshake else {
+            panic!("the Click V2 needs its RideOn handshake")
+        };
+        assert_eq!(h.bytes, b"RideOn\x02\x03");
+        assert_eq!(h.characteristic, "00000003-19ca-4651-86e5-fa29dcdd09d1");
+        assert_eq!(h.replies, vec!["00000004-19ca-4651-86e5-fa29dcdd09d1"]);
+        assert_eq!(m.characteristic, "00000002-19ca-4651-86e5-fa29dcdd09d1");
+        // Profiles without a handshake keep none.
+        assert!(builtin("CYCPLUS").handshake.is_none());
+    }
+    #[test]
+    fn handshake_and_manufacturer_round_trip_and_are_checked() {
+        let Some(click) = builtin_controllers()
+            .into_iter()
+            .find(|p| p.label.starts_with("Zwift Click V2"))
+        else {
+            panic!("Click V2 not built in")
+        };
+        let Ok(json) = serde_json::to_string(std::slice::from_ref(&click)) else {
+            panic!("profile not serialisable")
+        };
+        assert_eq!(parse_controllers(&json), Ok(vec![click.clone()]));
+        let bad_hex = ControllerProfile {
+            handshake: Some(Handshake {
+                hex: "52zz".into(),
+                ..click
+                    .handshake
+                    .clone()
+                    .unwrap_or_else(|| panic!("handshake"))
+            }),
+            ..click.clone()
+        };
+        assert!(bad_hex.check().is_err());
+        let empty = ControllerProfile {
+            handshake: Some(Handshake {
+                hex: String::new(),
+                characteristic: "00000003-19ca-4651-86e5-fa29dcdd09d1".into(),
+                replies: Vec::new(),
+            }),
+            ..click.clone()
+        };
+        assert!(empty.check().is_err());
+        let bad_prefix = ControllerProfile {
+            manufacturer: Some(ManufacturerData {
+                company: 0x094a,
+                data_prefix_hex: "0".into(),
+            }),
+            ..click
+        };
+        assert!(bad_prefix.check().is_err());
     }
     #[test]
     fn cycplus_presses_are_button_downs() {
@@ -632,7 +896,7 @@ mod tests {
         let profiles = builtin_controllers();
         let service = "000018EF-5348-494D-414E-4F5F424C4500".to_owned();
         assert!(
-            controller_profile(&profiles, "", &[service])
+            controller_profile(&profiles, "", &[service], &HashMap::new())
                 .is_some_and(|p| p.label.starts_with("Shimano Di2"))
         );
         let mut m = builtin("Shimano Di2");
