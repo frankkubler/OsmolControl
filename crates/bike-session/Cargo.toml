@@ -18,5 +18,11 @@ bike-gearing.workspace = true
 bike-mywhoosh.workspace = true
 bike-protocol.workspace = true
 
+# Controller buttons that type MyWhoosh's keyboard shortcuts: a uinput virtual keyboard (no
+# remote-desktop prompt on Wayland), and X11 to bring the MyWhoosh window to the front first.
+[target.'cfg(target_os = "linux")'.dependencies]
+evdev = "0.13"
+x11rb = "0.13"
+
 [lints]
 workspace = true

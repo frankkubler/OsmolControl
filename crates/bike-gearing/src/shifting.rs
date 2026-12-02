@@ -106,6 +106,31 @@ impl VirtualShifter {
         moved
     }
 
+    /// Front shift: the same cog on the next bigger chainring, from the biggest back to the
+    /// smallest (a toggle with two). Returns false with a single chainring.
+    pub fn shift_chainring(&mut self) -> bool {
+        let current = self.gear();
+        let mut rings = self.drivetrain.chainrings.clone();
+        rings.sort_unstable();
+        let Some(pos) = rings.iter().position(|&c| c == current.chainring) else {
+            return false;
+        };
+        let next = rings[(pos + 1) % rings.len()];
+        let Some(index) = self
+            .gears
+            .iter()
+            .position(|g| g.chainring == next && g.cog == current.cog)
+        else {
+            return false;
+        };
+        let moved = index != self.index;
+        self.index = index;
+        if moved {
+            self.target_w = None;
+        }
+        moved
+    }
+
     pub fn set_simulation(&mut self, simulation: Simulation) {
         self.simulation = Some(Simulation {
             grade_percent: simulation.grade_percent * self.grade_scale,
@@ -255,5 +280,34 @@ mod tests {
         while s.shift(true) {}
         assert_eq!(s.gear().number, s.gear_count());
         assert_eq!((s.gear().chainring, s.gear().cog), (50, 11));
+    }
+
+    #[test]
+    fn chainring_shift_keeps_the_cog_and_toggles_back() {
+        let mut s = shifter();
+        let start = s.gear();
+        assert!(s.shift_chainring());
+        let other = s.gear();
+        assert_eq!(other.cog, start.cog);
+        assert_ne!(other.chainring, start.chainring);
+        assert!(s.shift_chainring());
+        assert_eq!(s.gear(), start);
+        // From the small ring the big one is harder.
+        while s.gear().chainring != 34 {
+            s.shift_chainring();
+        }
+        let small = s.gear();
+        assert!(s.shift_chainring());
+        assert!(s.gear().ratio > small.ratio);
+    }
+
+    #[test]
+    fn single_chainring_has_no_front_shift() {
+        let d = Drivetrain::new(&[42], &[11, 13, 15, 18, 21, 24], 2136)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut s = VirtualShifter::new(d, 84.0);
+        let start = s.gear();
+        assert!(!s.shift_chainring());
+        assert_eq!(s.gear(), start);
     }
 }

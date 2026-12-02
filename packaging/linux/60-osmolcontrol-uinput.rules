@@ -1,0 +1,4 @@
+# OsmolControl: controller buttons that type MyWhoosh's shortcuts (steering, interface, emotes)
+# use a virtual keyboard on /dev/uinput. Let the user at the seat create it, as Steam does for
+# Steam Input. Installed by install.sh into /etc/udev/rules.d.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

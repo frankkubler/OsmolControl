@@ -205,11 +205,12 @@ impl Router {
     /// Returns the new gear if it changed.
     pub fn shift(&mut self, action: Action) -> Option<Gear> {
         let shifter = self.shifter.as_mut()?;
-        let harder = match action {
-            Action::ShiftUp => true,
-            Action::ShiftDown => false,
+        let moved = match action {
+            Action::ShiftUp => shifter.shift(true),
+            Action::ShiftDown => shifter.shift(false),
+            Action::Chainring => shifter.shift_chainring(),
         };
-        shifter.shift(harder).then(|| shifter.gear())
+        moved.then(|| shifter.gear())
     }
 }
 
@@ -486,6 +487,30 @@ mod tests {
         // The trainer's reply to our own target is hidden from the app.
         assert!(!r.trainer_notification(sig(CONTROL_POINT), &[0x80, 0x05, 0x01], later));
         assert!(r.trainer_notification(sig(CONTROL_POINT), &[0x80, 0x00, 0x01], later));
+    }
+
+    #[test]
+    fn chainring_button_switches_ring_on_the_same_cog() {
+        let t = bike_gearing::template("claris-r2000-50-34-11-32")
+            .unwrap_or_else(|| panic!("no Claris template"));
+        let d = t.drivetrain().unwrap_or_else(|e| panic!("{e}"));
+        let mut r = Router::new(
+            ftms_control::Limits::FALLBACK,
+            Some(VirtualShifter::new(d, 84.0)),
+        );
+        let start = r
+            .shifter()
+            .map(VirtualShifter::gear)
+            .unwrap_or_else(|| panic!("no shifter"));
+        let other = r
+            .shift(Action::Chainring)
+            .unwrap_or_else(|| panic!("no front shift"));
+        assert_eq!(other.cog, start.cog);
+        assert_ne!(other.chainring, start.chainring);
+        assert_eq!(r.shift(Action::Chainring), Some(start));
+        // Without OsmolControl's gears (MyWhoosh shifts) the button does nothing here.
+        let mut plain = Router::new(ftms_control::Limits::FALLBACK, None);
+        assert_eq!(plain.shift(Action::Chainring), None);
     }
 
     #[test]

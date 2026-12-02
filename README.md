@@ -45,7 +45,8 @@ programs. Details, screenshots and troubleshooting: **[docs/MANUAL.md](docs/MANU
   Saris, Zwift Hub, ThinkRider and others). Tested live with a ThinkRider X2 Max.
 - **Controllers:** ThinkRider V100 (tested live), VS100 and VS200; CYCPLUS BC2, Elite Square and
   Shimano Di2 (D-Fly) from their published protocols; the right puck of a Zwift Click V2 (tested
-  live: **+** harder, **B** easier, no Zwift account). Controllers that send one fixed message
+  live: **+** harder, **B** easier, steering, chainring, interface and emote buttons, no Zwift
+  account). Controllers that send one fixed message
   per button press can be learned in the **Controllers** tab ([manual, section 7](docs/MANUAL.md#7-shift-controllers)).
   The Zwift Click V2 left puck, the first Zwift Click, Zwift Play/Ride and other encrypted or
   two-way protocols are not supported yet.

@@ -33,7 +33,7 @@ jobs:
           mkdir -p dist/OsmolControl
           cp target/release/osmolcontrol target/release/bikectl apps/bikecontrol/assets/osmolcontrol.svg dist/OsmolControl/
           # The layout install.sh expects: the script, the programs and the MyWhoosh launcher.
-          cp packaging/linux/install.sh dist/OsmolControl/
+          cp packaging/linux/install.sh packaging/linux/60-osmolcontrol-uinput.rules dist/OsmolControl/
           mkdir dist/OsmolControl/mywhoosh
           cp packaging/linux/mywhoosh/{mywhoosh.sh,ble-bridge.py,README.md} dist/OsmolControl/mywhoosh/
           tar -czf dist/OsmolControl-Linux-x86_64.tar.gz -C dist OsmolControl

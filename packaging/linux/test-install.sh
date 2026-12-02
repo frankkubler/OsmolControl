@@ -14,7 +14,7 @@ failures=0
 # A package in the layout install.sh expects: the script, a ready-made binary, the launcher.
 PKG="$WORK/pkg"
 mkdir -p "$PKG/mywhoosh" "$WORK/bin"
-cp "$HERE/install.sh" "$PKG/"
+cp "$HERE/install.sh" "$HERE/60-osmolcontrol-uinput.rules" "$PKG/"
 printf '#!/bin/sh\necho osmolcontrol\n' >"$PKG/osmolcontrol"
 chmod +x "$PKG/osmolcontrol"
 echo "# bridge" >"$PKG/mywhoosh/ble-bridge.py"
@@ -32,12 +32,14 @@ stub apt-get 'exit 0'
 stub systemctl 'exit 0'
 stub pgrep 'exit 1'
 stub df 'echo "Filesystem 1K-blocks Used Available Use% Mounted"; echo "fake 1 1 104857600 1% /"'
+stub udevadm 'exit 0'
 
 # run <name> <expected exit status> <install.sh arguments...>; output in $WORK/<name>.log
 run() {
     local name="$1" want="$2" status=0
     shift 2
-    HOME="$WORK/home-$name" PATH="$WORK/bin:$PATH" bash "$PKG/install.sh" "$@" \
+    HOME="$WORK/home-$name" OSMOL_UDEV_RULES="$WORK/home-$name/udev" PATH="$WORK/bin:$PATH" \
+        bash "$PKG/install.sh" "$@" \
         >"$WORK/$name.log" 2>&1 </dev/null || status=$?
     if [[ "$status" != "$want" ]]; then
         fail "$name: exit $status, expected $want"
@@ -58,6 +60,7 @@ installed_hd() {
 # Fresh install with the edition given: OsmolControl, icon, then the game.
 run fresh 0 --standard
 expect fresh "$WORK/home-fresh/.local/bin/osmolcontrol"
+expect fresh "$WORK/home-fresh/udev/60-osmolcontrol-uinput.rules"
 calls fresh "install"
 says fresh "Done!"
 

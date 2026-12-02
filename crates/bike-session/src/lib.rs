@@ -13,6 +13,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 
 pub mod bridge;
+pub mod keys;
 
 /// DirCon port used by Wahoo trainers; MyWhoosh discovers it over mDNS anyway.
 pub const DIRCON_PORT: u16 = 36866;
@@ -20,6 +21,8 @@ pub const CONTROLLER_PORT: u16 = 36867;
 const LOG_LINES: usize = 200;
 /// Length of each Bluetooth search; searches repeat until something is found.
 const SCAN_SECONDS: u64 = 5;
+/// Rest between the scans that look for a controller still asleep when the ride started.
+const LATE_SCAN_PAUSE: Duration = Duration::from_secs(10);
 /// Trainer telemetry older than this is not shown or used.
 pub const TELEMETRY_MAX_AGE: Duration = Duration::from_secs(3);
 /// Heart rate older than this is not shown.
@@ -414,6 +417,108 @@ fn watch_links(
     });
 }
 
+/// Read a found controller until the ride stops or its monitor gives up reconnecting. Giving up
+/// is logged, not returned: losing the controller must not end the ride. Only a broken profile
+/// is an error.
+async fn run_controller(
+    status: StatusTx,
+    (peripheral, profile, name): (bike_ble::Peripheral, bike_core::ControllerProfile, String),
+    events: bike_ble::Events,
+    actions: Actions,
+    stopped: watch::Receiver<bool>,
+) -> Result<()> {
+    log(&status, format!("Found {} ({name}).", profile.label));
+    status.send_modify(|s| s.controller.name = Some(profile.label.clone()));
+    let map = profile.packet_map().map_err(anyhow::Error::msg)?;
+    let watching = stopped.clone();
+    let result = bike_ble::monitor_with_readiness(
+        peripheral,
+        events,
+        Some(map),
+        Some(actions),
+        stopped,
+        None,
+    )
+    .await;
+    if let Err(e) = result
+        && !*watching.borrow()
+    {
+        status.send_modify(|s| s.controller.connected = false);
+        log(
+            &status,
+            format!(
+                "Controller out of reach ({e:#}). The ride goes on; press one of its buttons to bring it back."
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// Keep a controller for the whole ride. Starting from `first` (or a search when there is none),
+/// `run` reads it until the ride stops or the link is given up; then the search starts again,
+/// so a Zwift Click asleep after minutes without a press comes back on its next press instead of
+/// ending the ride. Returns when the ride stops, or with `run`'s error (a broken profile).
+async fn keep_controller<T, F, FFut, R, RFut>(
+    stopped: watch::Receiver<bool>,
+    first: Option<T>,
+    pause: Duration,
+    mut find: F,
+    mut run: R,
+) -> Result<()>
+where
+    F: FnMut() -> FFut,
+    FFut: std::future::Future<Output = Result<Option<T>>>,
+    R: FnMut(T) -> RFut,
+    RFut: std::future::Future<Output = Result<()>>,
+{
+    let mut next = first;
+    loop {
+        let found = match next.take() {
+            Some(found) => found,
+            None => match find_controller_later(stopped.clone(), pause, &mut find).await {
+                Some(found) => found,
+                None => return Ok(()),
+            },
+        };
+        run(found).await?;
+        if *stopped.borrow() {
+            return Ok(());
+        }
+    }
+}
+
+/// Scan again and again until a controller answers or the ride stops. A Zwift Click asleep when
+/// the ride started needs several seconds after its first press, longer than the first scan.
+/// A failed scan (the adapter busy, say) is tried again after the pause.
+async fn find_controller_later<T, F, Fut>(
+    mut stopped: watch::Receiver<bool>,
+    pause: Duration,
+    mut find: F,
+) -> Option<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<T>>>,
+{
+    loop {
+        if *stopped.borrow() {
+            return None;
+        }
+        match find().await {
+            Ok(Some(found)) => return Some(found),
+            Ok(None) => {}
+            Err(e) => tracing::debug!(error = %e, "controller scan failed; trying again"),
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(pause) => {}
+            changed = stopped.changed() => {
+                if changed.is_err() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
 /// Turn controller monitor events into status and log lines.
 fn controller_events(
     jobs: &mut JoinSet<Result<()>>,
@@ -423,6 +528,9 @@ fn controller_events(
 ) {
     let status = status.clone();
     jobs.spawn(async move {
+        let mut keyboard = keys::Keyboard::default();
+        // The last keyboard problem reported, so a missing display is logged once, not per press.
+        let mut key_error: Option<String> = None;
         while let Some(e) = events.recv().await {
             match e["event"].as_str() {
                 Some("connected") => {
@@ -431,6 +539,8 @@ fn controller_events(
                 }
                 Some("disconnected") => {
                     status.send_modify(|s| s.controller.connected = false);
+                    // A button held while the link dropped would otherwise steer forever.
+                    keyboard.release_all();
                     match e["error"].as_str() {
                         Some(error) => log(
                             &status,
@@ -443,16 +553,42 @@ fn controller_events(
                     let action = match e["action"].as_str() {
                         Some("shift_up") => Action::ShiftUp,
                         Some("shift_down") => Action::ShiftDown,
+                        Some("chainring") => Action::Chainring,
                         _ => continue,
                     };
                     status.send_modify(|s| s.last_action = Some((action, Instant::now())));
                     if !shifting {
-                        let word = if action == Action::ShiftUp {
-                            "harder"
-                        } else {
-                            "easier"
+                        let word = match action {
+                            Action::ShiftUp => "Shift: harder",
+                            Action::ShiftDown => "Shift: easier",
+                            Action::Chainring => {
+                                "Chainring button: only in the OsmolControl gears mode"
+                            }
                         };
-                        log(&status, format!("Shift: {word}"));
+                        log(&status, word);
+                    }
+                }
+                Some("controller_key") => {
+                    let (Some(key), Some(kind)) = (e["key"].as_str(), e["kind"].as_str()) else {
+                        continue;
+                    };
+                    let sent = match kind {
+                        "down" => keyboard.down(key).await,
+                        "up" => keyboard.up(key),
+                        _ => keyboard.tap(key).await,
+                    };
+                    match sent {
+                        Ok(()) => key_error = None,
+                        Err(error) => {
+                            let text = format!("{error:#}");
+                            if key_error.as_deref() != Some(text.as_str()) {
+                                log(
+                                    &status,
+                                    format!("Could not type {key:?} in the app: {text}"),
+                                );
+                                key_error = Some(text);
+                            }
+                        }
                     }
                 }
                 Some("measurement") => {
@@ -463,6 +599,7 @@ fn controller_events(
                 _ => {}
             }
         }
+        keyboard.release_all();
         Ok(())
     });
 }
@@ -690,7 +827,7 @@ async fn session(
         if trainer.is_some() {
             log(
                 status,
-                "No controller found; continuing without one (use the on-screen buttons).",
+                "No controller yet; it joins as soon as you press one of its buttons (meanwhile use the on-screen buttons).",
             );
             break None;
         }
@@ -704,20 +841,18 @@ async fn session(
 
     let mut jobs = JoinSet::new();
     let shifting = shifter.is_some();
-    if let Some((peripheral, profile, name)) = controller {
-        log(status, format!("Found {} ({name}).", profile.label));
-        status.send_modify(|s| s.controller.name = Some(profile.label.clone()));
-        let map = profile.packet_map().map_err(anyhow::Error::msg)?;
-        let (events, event_rx) = mpsc::channel(128);
-        controller_events(&mut jobs, status, event_rx, shifting);
-        jobs.spawn(bike_ble::monitor_with_readiness(
-            peripheral,
-            events,
-            Some(map),
-            Some(actions.clone()),
-            stopped.clone(),
-            None,
-        ));
+    let (events, event_rx) = mpsc::channel(128);
+    controller_events(&mut jobs, status, event_rx, shifting);
+    {
+        // Without a controller yet (only possible with a trainer), the ride goes on and the
+        // controller joins when it wakes; one that is lost later is searched for again.
+        let (s, a, r) = (status.clone(), actions.clone(), stopped.clone());
+        jobs.spawn(async move {
+            let find = || bike_ble::find_known_controller(&adapter, SCAN_SECONDS, &profiles);
+            let run =
+                |found| run_controller(s.clone(), found, events.clone(), a.clone(), r.clone());
+            keep_controller(r.clone(), controller, LATE_SCAN_PAUSE, find, run).await
+        });
     }
     if mode != Mode::OsmolGears {
         // MyWhoosh shifts: serve the controller over OpenBikeControl, ready once it is connected.
@@ -1166,6 +1301,70 @@ mod tests {
         assert_eq!(find_strap(true, true, &status, failed).await, None);
         let empty = || async { Ok::<Option<(&str, String)>, anyhow::Error>(None) };
         assert_eq!(find_strap(true, true, &status, empty).await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_controller_asleep_at_the_start_joins_on_a_later_scan() {
+        let (_stop, stopped) = watch::channel(false);
+        let scans = std::sync::atomic::AtomicUsize::new(0);
+        let found = find_controller_later(stopped, LATE_SCAN_PAUSE, || {
+            let n = scans.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                match n {
+                    0 => Ok(None),
+                    // A failed scan is tried again, not the end of the search.
+                    1 => Err(anyhow!("adapter busy")),
+                    _ => Ok(Some("Zwift Click")),
+                }
+            }
+        })
+        .await;
+        assert_eq!(found, Some("Zwift Click"));
+        assert_eq!(scans.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_controller_given_up_is_searched_for_again_and_the_ride_goes_on() {
+        let (stop, stopped) = watch::channel(false);
+        let searches = std::sync::atomic::AtomicUsize::new(0);
+        let mut runs = vec![];
+        let find = || {
+            let n = searches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move { Ok(Some(n + 2)) }
+        };
+        let run = |found: usize| {
+            runs.push(found);
+            // The third connection lasts until the rider stops.
+            if found == 3 {
+                let _ = stop.send(true);
+            }
+            async { Ok(()) }
+        };
+        let result = keep_controller(stopped, Some(1), LATE_SCAN_PAUSE, find, run).await;
+        assert!(result.is_ok());
+        assert_eq!(runs, vec![1, 2, 3]);
+        assert_eq!(searches.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_broken_controller_profile_still_ends_the_ride() {
+        let (_stop, stopped) = watch::channel(false);
+        let find = || async { Ok(None::<usize>) };
+        let run = |_: usize| async { Err(anyhow!("bad mask")) };
+        let result = keep_controller(stopped, Some(1), LATE_SCAN_PAUSE, find, run).await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_the_ride_ends_the_controller_search() {
+        let (stop, stopped) = watch::channel(false);
+        let search = tokio::spawn(find_controller_later(stopped, LATE_SCAN_PAUSE, || async {
+            Ok(None::<&str>)
+        }));
+        tokio::time::sleep(LATE_SCAN_PAUSE * 3).await;
+        assert!(!search.is_finished());
+        let _ = stop.send(true);
+        assert_eq!(search.await.ok().flatten(), None);
     }
 
     #[test]

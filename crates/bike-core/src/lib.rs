@@ -1,7 +1,10 @@
 //! Transport-independent lifecycle and exact packet mapping.
 use bike_protocol::Action;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 /// User-visible product name (also advertised to MyWhoosh). The command stays `bikectl`.
 pub const APP_NAME: &str = "OsmolControl";
@@ -101,6 +104,70 @@ pub struct ButtonMap {
     /// The first message after connecting is the resting state, never a press.
     #[serde(default)]
     pub ignore_first_frame: bool,
+    /// Buttons that do something other than shifting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra: Vec<ExtraButton>,
+}
+/// A button beyond the two shifters. `hold_key` is held in the trainer app for as long as the
+/// button is (steering). Otherwise a press is a tap, a long press (held at least
+/// [`LONG_PRESS`]) or a double press (a second press within [`DOUBLE_PRESS`]); with a
+/// `double_press` set, a tap waits that long to be sure it is not one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtraButton {
+    pub button: ButtonBits,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tap: Option<Command>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_press: Option<Command>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub double_press: Option<Command>,
+}
+/// What an extra button does.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    /// Front shift in OsmolControl's own gears.
+    Chainring,
+    /// Press and release a key in the trainer app, named as in [`keysym`].
+    Key(String),
+}
+/// A press at least this long is a long press.
+pub const LONG_PRESS: Duration = Duration::from_millis(600);
+/// A second press this soon after releasing the first makes a double press.
+pub const DOUBLE_PRESS: Duration = Duration::from_millis(350);
+/// The X11 keysym for a key name a profile may use: a lowercase letter or digit, or one of the
+/// named keys. OsmolControl types the physical key of a US keyboard with that name, so on AZERTY
+/// "a" lands on Q; "u", the digits and the arrows are in the same place on both.
+pub fn keysym(name: &str) -> Option<u32> {
+    let named = [
+        ("Left", 0xff51),
+        ("Up", 0xff52),
+        ("Right", 0xff53),
+        ("Down", 0xff54),
+        ("space", 0x20),
+        ("Return", 0xff0d),
+        ("Escape", 0xff1b),
+        ("Tab", 0xff09),
+    ];
+    if let Some((_, sym)) = named.iter().find(|(n, _)| *n == name) {
+        return Some(*sym);
+    }
+    match name.as_bytes() {
+        [c] if c.is_ascii_lowercase() || c.is_ascii_digit() => Some(u32::from(*c)),
+        _ => None,
+    }
+}
+/// What a controller message asks for, beyond the shifts and front shifts of [`Action`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControllerEvent {
+    Action(Action),
+    KeyDown(String),
+    KeyUp(String),
+    /// Press and release.
+    KeyTap(String),
 }
 /// One button, as bits of the message counted from its first byte.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -186,6 +253,7 @@ impl ControllerProfile {
                     decoder: Decoder::Buttons {
                         up: parse(&b.shift_up)?,
                         down: parse(&b.shift_down)?,
+                        extra: b.extra.iter().map(Extra::new).collect::<Result<_, _>>()?,
                         ignore_first: b.ignore_first_frame,
                         seen: false,
                     },
@@ -240,6 +308,7 @@ pub fn builtin_controllers() -> Vec<ControllerProfile> {
                 shift_up: vec![byte_is(6, 0x01)],
                 shift_down: vec![byte_is(7, 0x01)],
                 ignore_first_frame: false,
+                extra: Vec::new(),
             }),
             manufacturer: None,
             handshake: None,
@@ -257,6 +326,7 @@ pub fn builtin_controllers() -> Vec<ControllerProfile> {
                 shift_up: vec![bit(6, 0x02), bit(4, 0x02)],
                 shift_down: vec![bit(6, 0x01), bit(4, 0x01)],
                 ignore_first_frame: true,
+                extra: Vec::new(),
             }),
             manufacturer: None,
             handshake: None,
@@ -278,6 +348,7 @@ pub fn builtin_controllers() -> Vec<ControllerProfile> {
                 shift_up: vec![bit(1, 0x70)],
                 shift_down: vec![bit(2, 0x70)],
                 ignore_first_frame: true,
+                extra: Vec::new(),
             }),
             manufacturer: None,
             handshake: None,
@@ -300,6 +371,11 @@ fn zwift_characteristic(n: u8) -> String {
 /// Button frames on the async characteristic: `23 08 <varint>`, the varint a bitmap where a
 /// pressed button reads 0. At rest it is `ff ff ff ff 0f`, five bytes, so every bit has a fixed
 /// place: "+" is bit 0x1000 (frame byte 3, 0x20), "B" bit 0x20 (frame byte 2, 0x20).
+///
+/// The other three buttons drive MyWhoosh through its keyboard shortcuts: Y (0x40) and Z (0x80)
+/// steer left and right for as long as they are held (arrow keys), and A (0x10) shifts the
+/// chainring on a tap, shows or hides MyWhoosh's interface on a long press (U) and sends the
+/// thumbs-up emote on a double press (7).
 fn zwift_click_v2_right() -> ControllerProfile {
     // Pressed when the frame starts 23 08 and the masked bit (byte `byte`, `mask`) is clear.
     let pressed = |byte: usize, mask: u8| ButtonBits {
@@ -321,6 +397,29 @@ fn zwift_click_v2_right() -> ControllerProfile {
             shift_up: vec![pressed(3, 0x20)],
             shift_down: vec![pressed(2, 0x20)],
             ignore_first_frame: false,
+            extra: vec![
+                ExtraButton {
+                    button: pressed(2, 0x40),
+                    hold_key: Some("Left".into()),
+                    tap: None,
+                    long_press: None,
+                    double_press: None,
+                },
+                ExtraButton {
+                    button: pressed(3, 0x01),
+                    hold_key: Some("Right".into()),
+                    tap: None,
+                    long_press: None,
+                    double_press: None,
+                },
+                ExtraButton {
+                    button: pressed(2, 0x10),
+                    hold_key: None,
+                    tap: Some(Command::Chainring),
+                    long_press: Some(Command::Key("u".into())),
+                    double_press: Some(Command::Key("7".into())),
+                },
+            ],
         }),
         handshake: Some(Handshake {
             characteristic: zwift_characteristic(3),
@@ -467,9 +566,117 @@ enum Decoder {
     Buttons {
         up: Vec<Bits>,
         down: Vec<Bits>,
+        extra: Vec<Extra>,
         ignore_first: bool,
         seen: bool,
     },
+}
+/// An [`ExtraButton`] with its gesture state.
+#[derive(Debug, Clone)]
+struct Extra {
+    bits: Bits,
+    hold_key: Option<String>,
+    tap: Option<Command>,
+    long_press: Option<Command>,
+    double_press: Option<Command>,
+    gesture: Gesture,
+}
+#[derive(Debug, Clone, Copy)]
+enum Gesture {
+    Idle,
+    /// Held since `since`; `second` when it is the second press of a possible double press.
+    Down {
+        since: Instant,
+        second: bool,
+    },
+    /// Released after a short press; a tap unless pressed again before `until`.
+    Waiting {
+        until: Instant,
+    },
+}
+fn check_key(name: &str) -> Result<(), String> {
+    keysym(name)
+        .map(|_| ())
+        .ok_or_else(|| format!("unknown key {name:?}; use a lowercase letter, a digit or Left/Right/Up/Down/space/Return/Escape/Tab"))
+}
+impl Extra {
+    fn new(b: &ExtraButton) -> Result<Self, String> {
+        for name in b.hold_key.iter().chain(
+            [&b.tap, &b.long_press, &b.double_press]
+                .into_iter()
+                .flatten()
+                .filter_map(|c| match c {
+                    Command::Key(k) => Some(k),
+                    Command::Chainring => None,
+                }),
+        ) {
+            check_key(name)?;
+        }
+        if b.hold_key.is_none()
+            && b.tap.is_none()
+            && b.long_press.is_none()
+            && b.double_press.is_none()
+        {
+            return Err("an extra button needs hold_key, tap, long_press or double_press".into());
+        }
+        Ok(Self {
+            bits: Bits::new(&b.button)?,
+            hold_key: b.hold_key.clone(),
+            tap: b.tap.clone(),
+            long_press: b.long_press.clone(),
+            double_press: b.double_press.clone(),
+            gesture: Gesture::Idle,
+        })
+    }
+    fn run(command: Option<&Command>, out: &mut Vec<ControllerEvent>) {
+        match command {
+            Some(Command::Chainring) => out.push(ControllerEvent::Action(Action::Chainring)),
+            Some(Command::Key(k)) => out.push(ControllerEvent::KeyTap(k.clone())),
+            None => {}
+        }
+    }
+    fn press(&mut self, now: Instant, out: &mut Vec<ControllerEvent>) {
+        if let Some(k) = &self.hold_key {
+            out.push(ControllerEvent::KeyDown(k.clone()));
+        }
+        let second = matches!(self.gesture, Gesture::Waiting { .. });
+        self.gesture = Gesture::Down { since: now, second };
+    }
+    fn release(&mut self, now: Instant, out: &mut Vec<ControllerEvent>) {
+        if let Some(k) = &self.hold_key {
+            out.push(ControllerEvent::KeyUp(k.clone()));
+        }
+        let Gesture::Down { since, second } = self.gesture else {
+            self.gesture = Gesture::Idle;
+            return;
+        };
+        self.gesture = Gesture::Idle;
+        if second {
+            Self::run(self.double_press.as_ref(), out);
+        } else if self.long_press.is_some() && now.saturating_duration_since(since) >= LONG_PRESS {
+            Self::run(self.long_press.as_ref(), out);
+        } else if self.double_press.is_some() {
+            self.gesture = Gesture::Waiting {
+                until: now + DOUBLE_PRESS,
+            };
+        } else {
+            Self::run(self.tap.as_ref(), out);
+        }
+    }
+    fn tick(&mut self, now: Instant, out: &mut Vec<ControllerEvent>) {
+        if let Gesture::Waiting { until } = self.gesture
+            && now >= until
+        {
+            self.gesture = Gesture::Idle;
+            Self::run(self.tap.as_ref(), out);
+        }
+    }
+    fn deadline(&self) -> Option<Instant> {
+        match self.gesture {
+            Gesture::Waiting { until } => Some(until),
+            _ => None,
+        }
+    }
 }
 #[derive(Debug, Clone)]
 struct Bits {
@@ -537,21 +744,33 @@ impl PacketMap {
         })
     }
     /// Click frames: each matching packet is one click. Button states: one click per button
-    /// that went down in this packet (up wins if both did).
+    /// that went down in this packet (up wins if both did). The first action only; see
+    /// [`Self::decode_at`] for extra buttons.
     pub fn decode(&mut self, bytes: &[u8]) -> Option<Action> {
+        self.decode_at(bytes, Instant::now())
+            .into_iter()
+            .find_map(|e| match e {
+                ControllerEvent::Action(a) => Some(a),
+                _ => None,
+            })
+    }
+    /// Everything one message means, received at `now`: at most one shift, then the extra
+    /// buttons' key presses and releases and finished gestures. Call [`Self::tick`] at
+    /// [`Self::next_deadline`] for taps that wait out a possible double press.
+    pub fn decode_at(&mut self, bytes: &[u8], now: Instant) -> Vec<ControllerEvent> {
+        let mut out = Vec::new();
         match &mut self.decoder {
             Decoder::Frames { up, down } => {
                 if !up.is_empty() && bytes == up.as_slice() {
-                    Some(Action::ShiftUp)
+                    out.push(ControllerEvent::Action(Action::ShiftUp));
                 } else if !down.is_empty() && bytes == down.as_slice() {
-                    Some(Action::ShiftDown)
-                } else {
-                    None
+                    out.push(ControllerEvent::Action(Action::ShiftDown));
                 }
             }
             Decoder::Buttons {
                 up,
                 down,
+                extra,
                 ignore_first,
                 seen,
             } => {
@@ -563,14 +782,56 @@ impl PacketMap {
                     .map(|b| (b, Action::ShiftUp))
                     .chain(down.iter_mut().map(|b| (b, Action::ShiftDown)));
                 for (button, a) in buttons {
-                    let now = button.pressed(bytes);
-                    if now && !button.held && !resting && action.is_none() {
+                    let pressed = button.pressed(bytes);
+                    if pressed && !button.held && !resting && action.is_none() {
                         action = Some(a);
                     }
-                    button.held = now;
+                    button.held = pressed;
                 }
-                action
+                out.extend(action.map(ControllerEvent::Action));
+                for e in extra.iter_mut() {
+                    let pressed = e.bits.pressed(bytes);
+                    let was = e.bits.held;
+                    e.bits.held = pressed;
+                    if resting {
+                        continue;
+                    }
+                    if pressed && !was {
+                        e.press(now, &mut out);
+                    } else if !pressed && was {
+                        e.release(now, &mut out);
+                    }
+                }
             }
+        }
+        out
+    }
+    /// Taps whose double-press window has closed by `now`.
+    pub fn tick(&mut self, now: Instant) -> Vec<ControllerEvent> {
+        let mut out = Vec::new();
+        if let Decoder::Buttons { extra, .. } = &mut self.decoder {
+            for e in extra.iter_mut() {
+                e.tick(now, &mut out);
+            }
+        }
+        out
+    }
+    /// When [`Self::tick`] next has something to do.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        match &self.decoder {
+            Decoder::Buttons { extra, .. } => extra.iter().filter_map(Extra::deadline).min(),
+            Decoder::Frames { .. } => None,
+        }
+    }
+    /// Keys the extra buttons hold down right now, to release when the controller goes away.
+    pub fn held_keys(&self) -> Vec<String> {
+        match &self.decoder {
+            Decoder::Buttons { extra, .. } => extra
+                .iter()
+                .filter(|e| e.bits.held)
+                .filter_map(|e| e.hold_key.clone())
+                .collect(),
+            Decoder::Frames { .. } => Vec::new(),
         }
     }
 }
@@ -790,6 +1051,112 @@ mod tests {
         // A different message type with the same bytes cleared, and short frames.
         let got = decode_all(&mut m, &["1908000000000f", "2308", "23", ""]);
         assert_eq!(got, vec![None, None, None, None]);
+    }
+    const REST: &str = "2308ffffffff0f";
+    /// Y, Z and A of the right puck as frames (bits 0x40, 0x80 and 0x10 cleared).
+    const Y: &str = "2308bfffffff0f";
+    const Z: &str = "2308fffeffff0f";
+    const A: &str = "2308efffffff0f";
+    fn at(m: &mut PacketMap, frame: &str, t: Instant) -> Vec<ControllerEvent> {
+        m.decode_at(&bike_protocol::unhex(frame).unwrap_or_default(), t)
+    }
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+    #[test]
+    fn zwift_click_v2_steers_while_held() {
+        use ControllerEvent::{KeyDown, KeyUp};
+        let mut m = builtin("Zwift Click V2");
+        let t = Instant::now();
+        assert_eq!(at(&mut m, Y, t), vec![KeyDown("Left".into())]);
+        // The puck reports a press twice and a release many times: no repeats.
+        assert_eq!(at(&mut m, Y, t + ms(200)), vec![]);
+        assert_eq!(m.held_keys(), vec!["Left".to_owned()]);
+        assert_eq!(at(&mut m, REST, t + ms(900)), vec![KeyUp("Left".into())]);
+        assert_eq!(at(&mut m, REST, t + ms(1000)), vec![]);
+        assert_eq!(at(&mut m, Z, t + ms(1100)), vec![KeyDown("Right".into())]);
+        assert_eq!(at(&mut m, REST, t + ms(1200)), vec![KeyUp("Right".into())]);
+        assert!(m.held_keys().is_empty());
+        // Holding steering never waits for a gesture.
+        assert_eq!(m.next_deadline(), None);
+    }
+    #[test]
+    fn zwift_click_v2_a_tap_shifts_the_chainring_once_no_double_press_follows() {
+        let mut m = builtin("Zwift Click V2");
+        let t = Instant::now();
+        assert_eq!(at(&mut m, A, t), vec![]);
+        assert_eq!(at(&mut m, REST, t + ms(120)), vec![]);
+        assert_eq!(m.next_deadline(), Some(t + ms(120) + DOUBLE_PRESS));
+        assert_eq!(m.tick(t + ms(300)), vec![]);
+        assert_eq!(
+            m.tick(t + ms(120) + DOUBLE_PRESS),
+            vec![ControllerEvent::Action(Action::Chainring)]
+        );
+        assert_eq!(m.next_deadline(), None);
+        assert_eq!(m.tick(t + ms(2000)), vec![]);
+    }
+    #[test]
+    fn zwift_click_v2_a_long_press_toggles_the_interface() {
+        let mut m = builtin("Zwift Click V2");
+        let t = Instant::now();
+        assert_eq!(at(&mut m, A, t), vec![]);
+        assert_eq!(at(&mut m, A, t + ms(300)), vec![]);
+        assert_eq!(
+            at(&mut m, REST, t + LONG_PRESS + ms(50)),
+            vec![ControllerEvent::KeyTap("u".into())]
+        );
+        assert_eq!(m.next_deadline(), None);
+    }
+    #[test]
+    fn zwift_click_v2_a_double_press_sends_the_emote_and_no_chainring() {
+        let mut m = builtin("Zwift Click V2");
+        let t = Instant::now();
+        assert_eq!(at(&mut m, A, t), vec![]);
+        assert_eq!(at(&mut m, REST, t + ms(100)), vec![]);
+        assert_eq!(at(&mut m, A, t + ms(250)), vec![]);
+        assert_eq!(
+            at(&mut m, REST, t + ms(330)),
+            vec![ControllerEvent::KeyTap("7".into())]
+        );
+        assert_eq!(m.tick(t + ms(2000)), vec![]);
+    }
+    #[test]
+    fn shifts_still_work_while_steering() {
+        let mut m = builtin("Zwift Click V2");
+        let t = Instant::now();
+        assert_eq!(
+            at(&mut m, Y, t),
+            vec![ControllerEvent::KeyDown("Left".into())]
+        );
+        // "+" pressed while Y is still held.
+        assert_eq!(
+            at(&mut m, "2308bfdfffff0f", t + ms(100)),
+            vec![ControllerEvent::Action(Action::ShiftUp)]
+        );
+    }
+    #[test]
+    fn extra_buttons_are_checked() {
+        let button = ButtonBits {
+            mask: "01".into(),
+            value: None,
+        };
+        let extra = |hold: Option<&str>, tap: Option<Command>| ExtraButton {
+            button: button.clone(),
+            hold_key: hold.map(Into::into),
+            tap,
+            long_press: None,
+            double_press: None,
+        };
+        assert!(Extra::new(&extra(Some("Left"), None)).is_ok());
+        assert!(Extra::new(&extra(None, Some(Command::Key("7".into())))).is_ok());
+        assert!(Extra::new(&extra(None, Some(Command::Chainring))).is_ok());
+        assert!(Extra::new(&extra(Some("Gauche"), None)).is_err());
+        assert!(Extra::new(&extra(None, Some(Command::Key("H".into())))).is_err());
+        assert!(Extra::new(&extra(None, None)).is_err());
+        assert_eq!(keysym("a"), Some(0x61));
+        assert_eq!(keysym("7"), Some(0x37));
+        assert_eq!(keysym("Right"), Some(0xff53));
+        assert_eq!(keysym("ab"), None);
     }
     #[test]
     fn zwift_click_v2_greets_with_ride_on() {
