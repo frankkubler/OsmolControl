@@ -339,19 +339,24 @@ pub fn characteristic(id: u16, bytes: &[u8]) -> Result<Value, DecodeError> {
 pub enum Action {
     ShiftUp,
     ShiftDown,
+    /// Front shift: the same cog on the next chainring. Only OsmolControl's own gears know it;
+    /// OpenBikeControl has no such toggle, so it is never sent to an app.
+    Chainring,
 }
 impl Action {
     /// Presses older than this when they are handled are dropped rather than applied late.
     pub const MAX_AGE: std::time::Duration = std::time::Duration::from_millis(500);
 
-    pub fn id(self) -> u8 {
+    /// The OpenBikeControl button id, for actions an app can receive.
+    pub fn id(self) -> Option<u8> {
         match self {
-            Self::ShiftUp => 1,
-            Self::ShiftDown => 2,
+            Self::ShiftUp => Some(1),
+            Self::ShiftDown => Some(2),
+            Self::Chainring => None,
         }
     }
-    pub fn transition(self, pressed: bool) -> [u8; 3] {
-        [1, self.id(), u8::from(pressed)]
+    pub fn transition(self, pressed: bool) -> Option<[u8; 3]> {
+        self.id().map(|id| [1, id, u8::from(pressed)])
     }
 }
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -362,7 +367,9 @@ pub struct AppInfo {
 }
 impl AppInfo {
     pub fn supports(&self, action: Action) -> bool {
-        self.buttons.is_empty() || self.buttons.contains(&action.id())
+        action
+            .id()
+            .is_some_and(|id| self.buttons.is_empty() || self.buttons.contains(&id))
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -572,8 +579,9 @@ mod tests {
     }
     #[test]
     fn golden_shift() {
-        assert_eq!(Action::ShiftUp.transition(true), [1, 1, 1]);
-        assert_eq!(Action::ShiftDown.transition(false), [1, 2, 0]);
+        assert_eq!(Action::ShiftUp.transition(true), Some([1, 1, 1]));
+        assert_eq!(Action::ShiftDown.transition(false), Some([1, 2, 0]));
+        assert_eq!(Action::Chainring.transition(true), None);
     }
     #[test]
     fn every_indoor_optional_layout_is_bounded() {

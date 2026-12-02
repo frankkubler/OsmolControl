@@ -233,11 +233,19 @@ switch on the other one; the **Controllers** tab picks a specific one if several
 | CYCPLUS BC2 | Left button harder, right easier. |
 | Elite Square (smart frame) | Shift button 1 on either lever is harder, shift button 2 easier. |
 | Shimano Di2 (via the rear derailleur, name `RDR…`) | In Shimano E-TUBE, assign your shift buttons to **D-Fly channel 1** (harder) and **channel 2** (easier). If Bluetooth asks for a PIN, pair it in the system Bluetooth settings first. |
-| Zwift Click V2, right puck (name `Zwift Click`) | **+** is harder, **B** easier. No Zwift app or account needed. Press a button to wake it before the ride. The left puck is locked to Zwift's own app and is left alone. Tested live on Linux. |
+| Zwift Click V2, right puck (name `Zwift Click`) | **+** is harder, **B** easier. **A**: a tap shifts the chainring (same cog, other ring), a long press shows or hides MyWhoosh's interface (U). **Y** and **Z** hold the arrow keys and a double press on **A** types 7, meant for steering and the thumbs-up emote; MyWhoosh did not react to those keys in the first test, so they are still being worked out. No Zwift app or account needed. Press a button to wake it; if it is still asleep when the ride starts, it joins within about 30 s of a press. The left puck is locked to Zwift's own app and is left alone. Tested live on Linux. |
 
 Only the ThinkRider V100 and the Zwift Click V2 right puck have been tested with real hardware;
 the others follow the published behaviour of the open-source BikeControl app. Please report
 whether yours works.
+
+The Click's MyWhoosh keys (steering, interface, emote) come from a virtual keyboard that
+OsmolControl creates on Linux, where MyWhoosh runs under Proton. Before each key OsmolControl
+brings the MyWhoosh window to the front, so clicking the overlay or another window does not send
+the keys there. `install.sh` installs the udev rule this keyboard needs
+(`/etc/udev/rules.d/60-osmolcontrol-uinput.rules`). Without it the log shows the one command to
+run. A tap on **A** waits 0.35 s to tell it from a double press; a long press is at least
+0.6 s.
 
 Not supported yet: the Zwift Click V2 left puck, the first Zwift Click, Zwift Play, Zwift Ride
 and the Zwift Cog setup, SRAM AXS,
@@ -317,7 +325,8 @@ was ignored. To look at raw messages, use the command line tool: `bikectl scan`,
 | Problem | What to do |
 | --- | --- |
 | *Still looking for a trainer* | Pedal to wake it. Disconnect it from MyWhoosh, Zwift or phone apps. Check Bluetooth is on. |
-| Controller not found | Press a button to wake it. The ride continues without it; use the on-screen buttons. |
+| *No controller yet* | Press a button to wake it. With a trainer the ride starts anyway and OsmolControl keeps looking: the controller joins within about 30 s of a press. Meanwhile use the on-screen buttons. |
+| *Controller out of reach* | The controller stopped answering (a Zwift Click probably sleeps after a while without a press). The ride goes on; press one of its buttons and it comes back within about 30 s. |
 | MyWhoosh does not list OsmolControl under LAN | Both devices on the same network; allow OsmolControl in the firewall (Windows asks; Linux with ufw: the Log shows the exact command). On a managed computer try **Controller only** mode. |
 | Hard gears feel like they "let go" | Use the big chainring on the real bike. |
 | Gears do nothing in MyWhoosh | Mode must be *OsmolControl gears*, and MyWhoosh's Virtual Shifting off. During ERG workouts gears pause by design. |

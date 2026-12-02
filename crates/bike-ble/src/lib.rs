@@ -432,6 +432,45 @@ async fn handshake(p: &impl Link, greeting: &Greeting<'_>) -> Result<()> {
     };
     bounded("handshake", p.greet(&c, greeting.bytes)).await
 }
+/// Sleeps until `deadline`, or forever without one.
+async fn until(deadline: Option<Instant>) {
+    match deadline {
+        Some(d) => tokio::time::sleep_until(tokio::time::Instant::from_std(d)).await,
+        None => std::future::pending().await,
+    }
+}
+/// Publish one decoded controller event: shifts and front shifts as `controller_action` (and on
+/// `actions`), keys for the trainer app as `controller_key` with `kind` down, up or tap.
+fn deliver(
+    tx: &Events,
+    actions: Option<&Actions>,
+    id: &str,
+    raw: &[u8],
+    e: bike_core::ControllerEvent,
+) {
+    use bike_core::ControllerEvent::{Action as Act, KeyDown, KeyTap, KeyUp};
+    let event = |name: &str| json!({"device": id, "event": name, "timestamp_ms": timestamp_ms()});
+    let (key, kind) = match e {
+        Act(action) => {
+            tracing::debug!(device = %id, ?action, raw = %bike_protocol::hex(raw), "controller action");
+            let mut pressed = event("controller_action");
+            pressed["action"] = json!(action);
+            emit(tx, pressed);
+            if let Some(sender) = actions {
+                let _ = sender.send((Instant::now(), action));
+            }
+            return;
+        }
+        KeyDown(k) => (k, "down"),
+        KeyUp(k) => (k, "up"),
+        KeyTap(k) => (k, "tap"),
+    };
+    tracing::debug!(device = %id, %key, kind, raw = %bike_protocol::hex(raw), "controller key");
+    let mut typed = event("controller_key");
+    typed["key"] = json!(key);
+    typed["kind"] = json!(kind);
+    emit(tx, typed);
+}
 async fn session(
     p: &impl Link,
     tx: &Events,
@@ -490,6 +529,8 @@ async fn session(
     let mut last = tokio::time::Instant::now();
     let mut stale = false;
     loop {
+        // A tap that waits out a possible double press.
+        let deadline = decoder.as_ref().and_then(PacketMap::next_deadline);
         tokio::select! {
             _ = stop.changed() => return Ok(()),
             n = notifications.next() => {
@@ -502,14 +543,17 @@ async fn session(
                 measurement["value"] = decode(n.uuid, &n.value);
                 emit(tx, measurement);
                 if custom == Some(n.uuid)
-                    && let Some(action) = decoder.as_mut().and_then(|m| m.decode(&n.value))
+                    && let Some(m) = decoder.as_mut()
                 {
-                    tracing::debug!(device = %id, ?action, raw = %bike_protocol::hex(&n.value), "controller action");
-                    let mut pressed = event("controller_action");
-                    pressed["action"] = json!(action);
-                    emit(tx, pressed);
-                    if let Some(sender) = actions {
-                        let _ = sender.send((Instant::now(), action));
+                    for e in m.decode_at(&n.value, Instant::now()) {
+                        deliver(tx, actions, &id, &n.value, e);
+                    }
+                }
+            }
+            () = until(deadline) => {
+                if let Some(m) = decoder.as_mut() {
+                    for e in m.tick(Instant::now()) {
+                        deliver(tx, actions, &id, &[], e);
                     }
                 }
             }

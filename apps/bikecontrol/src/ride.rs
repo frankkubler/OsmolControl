@@ -132,10 +132,11 @@ pub fn show(ui: &mut egui::Ui, status: &Status, backend: &Backend, running: bool
             if let Some((action, at)) = status.last_action
                 && at.elapsed().as_secs() < 3
             {
-                let word = if action == bike_protocol::Action::ShiftUp {
-                    "Harder"
-                } else {
-                    "Easier"
+                let word = match action {
+                    bike_protocol::Action::ShiftUp => "Harder",
+                    bike_protocol::Action::ShiftDown => "Easier",
+                    // MyWhoosh's own gears have no chainring button.
+                    bike_protocol::Action::Chainring => "Chainring: OsmolControl gears only",
                 };
                 ui.label(RichText::new(word).size(22.0).color(ACCENT));
             }

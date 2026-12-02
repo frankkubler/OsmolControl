@@ -114,6 +114,19 @@ else
     say "Built and installed"
 fi
 
+# Controller buttons that type MyWhoosh's shortcuts (a Zwift Click's steering, for one) use a
+# virtual keyboard; this udev rule lets the logged-in user create it.
+rules_dir="${OSMOL_UDEV_RULES:-/etc/udev/rules.d}"
+rule="$HERE/60-osmolcontrol-uinput.rules"
+if [[ -f "$rule" ]] && ! cmp -s "$rule" "$rules_dir/60-osmolcontrol-uinput.rules"; then
+    say "Allowing OsmolControl's virtual keyboard (controller buttons for MyWhoosh shortcuts)"
+    sudo install -Dm644 "$rule" "$rules_dir/60-osmolcontrol-uinput.rules"
+    if command -v udevadm >/dev/null; then
+        sudo udevadm control --reload && sudo udevadm trigger --name-match=uinput ||
+            say "The virtual keyboard works after the next restart."
+    fi
+fi
+
 # The menu entry (written by mywhoosh.sh) and GNOME's dock find the icon by name.
 icon="$HERE/osmolcontrol.svg"
 [[ -f "$icon" ]] || icon="$HERE/../../apps/bikecontrol/assets/osmolcontrol.svg"

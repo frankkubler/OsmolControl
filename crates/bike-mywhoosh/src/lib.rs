@@ -95,9 +95,11 @@ async fn client(
                 Ok((at, action)) => {
                     if at.elapsed() > Action::MAX_AGE || !*readiness.borrow() {
                         tracing::debug!(?action, "stale or not-ready action dropped");
-                    } else if app.as_ref().is_none_or(|a| a.supports(action)) {
-                        write(&mut socket, &action.transition(true)).await?;
-                        write(&mut socket, &action.transition(false)).await?;
+                    } else if let (Some(down), Some(up)) = (action.transition(true), action.transition(false))
+                        && app.as_ref().is_none_or(|a| a.supports(action))
+                    {
+                        write(&mut socket, &down).await?;
+                        write(&mut socket, &up).await?;
                     } else {
                         tracing::warn!(?action, "app does not support action");
                     }
