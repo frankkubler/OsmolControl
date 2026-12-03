@@ -1,5 +1,5 @@
-//! Keys for the trainer app, for controller buttons that drive its keyboard shortcuts (steering,
-//! MyWhoosh's interface and emotes).
+//! Keys for the trainer app, for controller buttons that drive its keyboard shortcuts (steering
+//! and MyWhoosh's interface).
 //!
 //! The keys come from a virtual keyboard made with uinput, which the desktop treats like a real
 //! one. X11's XTEST is not used: GNOME on Wayland turns it into a remote-desktop request and asks
