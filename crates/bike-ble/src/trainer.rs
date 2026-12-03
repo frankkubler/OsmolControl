@@ -1,6 +1,6 @@
 //! The only module that writes to a trainer: FTMS Control Point commands that have already
 //! passed `bike_protocol::ftms_control::filter`. Everything else in this crate stays read-only.
-use crate::{bounded, find_service, standard_id};
+use crate::{bounded, find_service, scan_devices, standard_id};
 use anyhow::{Context, Result, anyhow, bail};
 use bike_core::RetryBudget;
 use bike_protocol::ftms_control::{self, CommandQueue, Limits};
@@ -127,13 +127,30 @@ impl ControlState {
     }
 }
 
+/// One bounded scan for this same trainer (same Bluetooth device), on air now: after it went
+/// out of reach mid-ride, a KICKR asleep during a pause for one, it advertises again once pedalled.
+pub async fn find_again(
+    a: &Adapter,
+    seconds: u64,
+    trainer: &Peripheral,
+) -> Result<Option<Peripheral>> {
+    let id = trainer.id();
+    Ok(scan_devices(a, seconds)
+        .await?
+        .into_iter()
+        .find(|(p, props)| p.id() == id && props.rssi.is_some())
+        .map(|(p, _)| p))
+}
+
 /// Relay notifications up and filtered control commands down, reconnecting with bounded retries.
+/// The command queue and the connected flag are borrowed, so the caller can run it again once
+/// the trainer is back after the retries gave up.
 pub async fn run(
     p: Peripheral,
     notifications: broadcast::Sender<(Uuid, Vec<u8>)>,
-    mut commands: mpsc::Receiver<Vec<u8>>,
+    commands: &mut mpsc::Receiver<Vec<u8>>,
     mut stop: watch::Receiver<bool>,
-    connected: watch::Sender<bool>,
+    connected: &watch::Sender<bool>,
 ) -> Result<()> {
     let mut retry = RetryBudget::default();
     let mut control = ControlState::default();
@@ -142,10 +159,10 @@ pub async fn run(
         let result = session(
             &p,
             &notifications,
-            &mut commands,
+            commands,
             &mut control,
             &mut stop,
-            &connected,
+            connected,
         )
         .await;
         let _ = connected.send(false);

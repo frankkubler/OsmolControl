@@ -478,7 +478,7 @@ where
     loop {
         let found = match next.take() {
             Some(found) => found,
-            None => match find_controller_later(stopped.clone(), pause, &mut find).await {
+            None => match find_later(stopped.clone(), pause, &mut find).await {
                 Some(found) => found,
                 None => return Ok(()),
             },
@@ -490,10 +490,10 @@ where
     }
 }
 
-/// Scan again and again until a controller answers or the ride stops. A Zwift Click asleep when
+/// Scan again and again until a device answers or the ride stops. A Zwift Click asleep when
 /// the ride started needs several seconds after its first press, longer than the first scan.
 /// A failed scan (the adapter busy, say) is tried again after the pause.
-async fn find_controller_later<T, F, Fut>(
+async fn find_later<T, F, Fut>(
     mut stopped: watch::Receiver<bool>,
     pause: Duration,
     mut find: F,
@@ -849,6 +849,7 @@ async fn session(
     // The controller and strap searches during the ride scan one at a time.
     let scanning = Arc::new(tokio::sync::Mutex::new(()));
     let strap_adapter = adapter.clone();
+    let trainer_adapter = adapter.clone();
     let (events, event_rx) = mpsc::channel(128);
     controller_events(&mut jobs, status, event_rx, shifting);
     {
@@ -918,13 +919,52 @@ async fn session(
                 Ok(())
             });
         }
-        jobs.spawn(bike_ble::trainer::run(
-            peripheral,
-            from_trainer,
-            commands,
-            stopped.clone(),
-            connected,
-        ));
+        {
+            // Kept for the whole ride: when the reconnects give up (a KICKR asleep during a
+            // pause, say), OsmolControl looks for the same trainer again instead of ending the
+            // ride, and MyWhoosh stays connected to it meanwhile.
+            let (s, r, lock) = (status.clone(), stopped.clone(), scanning.clone());
+            let first = peripheral.clone();
+            jobs.spawn(async move {
+                let mut commands = commands;
+                let mut next = Some(peripheral);
+                loop {
+                    let p = match next.take() {
+                        Some(p) => p,
+                        None => {
+                            let (adapter, lock, first) = (&trainer_adapter, &lock, &first);
+                            let find = move || async move {
+                                let _one_scan = lock.lock().await;
+                                bike_ble::trainer::find_again(adapter, SCAN_SECONDS, first).await
+                            };
+                            match find_later(r.clone(), LATE_SCAN_PAUSE, find).await {
+                                Some(p) => p,
+                                None => return Ok(()),
+                            }
+                        }
+                    };
+                    let result = bike_ble::trainer::run(
+                        p,
+                        from_trainer.clone(),
+                        &mut commands,
+                        r.clone(),
+                        &connected,
+                    )
+                    .await;
+                    if *r.borrow() {
+                        return result;
+                    }
+                    if let Err(e) = result {
+                        log(
+                            &s,
+                            format!(
+                                "Trainer out of reach ({e:#}). The ride goes on; pedal to wake it and it comes back."
+                            ),
+                        );
+                    }
+                }
+            });
+        }
         let router = bridge::Router::new(snapshot.limits, shifter);
         let channels = bridge::Channels {
             app_writes,
@@ -1346,7 +1386,7 @@ mod tests {
     async fn a_controller_asleep_at_the_start_joins_on_a_later_scan() {
         let (_stop, stopped) = watch::channel(false);
         let scans = std::sync::atomic::AtomicUsize::new(0);
-        let found = find_controller_later(stopped, LATE_SCAN_PAUSE, || {
+        let found = find_later(stopped, LATE_SCAN_PAUSE, || {
             let n = scans.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             async move {
                 match n {
@@ -1397,7 +1437,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn stopping_the_ride_ends_the_controller_search() {
         let (stop, stopped) = watch::channel(false);
-        let search = tokio::spawn(find_controller_later(stopped, LATE_SCAN_PAUSE, || async {
+        let search = tokio::spawn(find_later(stopped, LATE_SCAN_PAUSE, || async {
             Ok(None::<&str>)
         }));
         tokio::time::sleep(LATE_SCAN_PAUSE * 3).await;

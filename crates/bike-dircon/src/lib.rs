@@ -19,6 +19,8 @@ const SERVICE_NAME_LEN: u8 = 18;
 const MAX_CLIENTS: usize = 4;
 /// A client that cannot take a packet in this time is dropped.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Rest after a failed accept, so a lasting failure does not spin.
+const ACCEPT_RETRY: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -177,7 +179,12 @@ pub async fn serve(
                     let _ = active.send(clients.len());
                 }
                 Ok(_) => tracing::warn!("DirCon client limit reached"),
-                Err(e) => break Err(e.into()),
+                // A refused or aborted connection (or a short file descriptor shortage) must not
+                // end the ride; the listener stays and the next connection is accepted.
+                Err(e) => {
+                    tracing::warn!(error = %e, "DirCon accept failed");
+                    tokio::time::sleep(ACCEPT_RETRY).await;
+                }
             },
             result = clients.join_next(), if !clients.is_empty() => {
                 if let Some(Ok(Err(e))) = result {
