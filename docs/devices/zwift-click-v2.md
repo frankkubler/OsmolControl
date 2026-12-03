@@ -77,7 +77,8 @@ harder and **B** easier. The three other buttons are `extra` buttons:
 | 0x80 (Z) | held | arrow Right held (steer right) |
 | 0x10 (A) | tap | front shift in OsmolControl's gears (same cog, next chainring) |
 | 0x10 (A) | long press (≥ 0.6 s) | key U: MyWhoosh shows or hides its interface |
-| 0x10 (A) | double press (< 0.35 s apart) | key 7: thumbs-up emote |
+
+A has no double press, so a tap shifts at once.
 
 The keys come from a uinput virtual keyboard ("OsmolControl controller keys"). X11 XTEST was
 tried first, but GNOME 50 on Wayland turns every XTEST input into a remote-desktop portal request
@@ -85,8 +86,13 @@ and showed its dialog at each press.
 
 2026-12-02 live test (observed), uinput keys on a French AZERTY layout, MyWhoosh activated by the
 probe without any click: **U** hid and then showed the interface. H, the arrow keys held 2 s,
-A (typed on AZERTY's A key) and D held 2 s, and 7 showed no visible effect. The steering and
-emote keys are therefore still unconfirmed.
+A (typed on AZERTY's A key) and D held 2 s, and 7 showed no visible effect.
+
+2026-12-03 (observed): during a ride, Y and Z make MyWhoosh show its left and right steering
+arrows, so the arrow keys do steer (the earlier "no effect" was not watched for those arrows).
+The digits 1 to 7, typed one by one while MyWhoosh had the focus, made no emote, although the
+game's files name seven emotes (Peace, Wave, Fist pump, Dab, Elbow flick, Toast, Thumbs up)
+and a radial emote menu. Emotes were dropped from the profile.
 
 Before a key goes
 down, OsmolControl asks the window manager to activate the window titled `MyWhoosh…`

@@ -372,10 +372,10 @@ fn zwift_characteristic(n: u8) -> String {
 /// pressed button reads 0. At rest it is `ff ff ff ff 0f`, five bytes, so every bit has a fixed
 /// place: "+" is bit 0x1000 (frame byte 3, 0x20), "B" bit 0x20 (frame byte 2, 0x20).
 ///
-/// The other three buttons drive MyWhoosh through its keyboard shortcuts: Y (0x40) and Z (0x80)
-/// steer left and right for as long as they are held (arrow keys), and A (0x10) shifts the
-/// chainring on a tap, shows or hides MyWhoosh's interface on a long press (U) and sends the
-/// thumbs-up emote on a double press (7).
+/// The other three buttons: Y (0x40) and Z (0x80) steer left and right in MyWhoosh for as long
+/// as they are held (arrow keys), and A (0x10) shifts the chainring on a tap and shows or hides
+/// MyWhoosh's interface on a long press (U). A has no double press, so a tap acts at once: no
+/// MyWhoosh emote answered a key in a live test.
 fn zwift_click_v2_right() -> ControllerProfile {
     // Pressed when the frame starts 23 08 and the masked bit (byte `byte`, `mask`) is clear.
     let pressed = |byte: usize, mask: u8| ButtonBits {
@@ -417,7 +417,7 @@ fn zwift_click_v2_right() -> ControllerProfile {
                     hold_key: None,
                     tap: Some(Command::Chainring),
                     long_press: Some(Command::Key("u".into())),
-                    double_press: Some(Command::Key("7".into())),
+                    double_press: None,
                 },
             ],
         }),
@@ -1081,19 +1081,21 @@ mod tests {
         assert_eq!(m.next_deadline(), None);
     }
     #[test]
-    fn zwift_click_v2_a_tap_shifts_the_chainring_once_no_double_press_follows() {
+    fn zwift_click_v2_a_tap_shifts_the_chainring_at_once() {
         let mut m = builtin("Zwift Click V2");
         let t = Instant::now();
         assert_eq!(at(&mut m, A, t), vec![]);
-        assert_eq!(at(&mut m, REST, t + ms(120)), vec![]);
-        assert_eq!(m.next_deadline(), Some(t + ms(120) + DOUBLE_PRESS));
-        assert_eq!(m.tick(t + ms(300)), vec![]);
         assert_eq!(
-            m.tick(t + ms(120) + DOUBLE_PRESS),
+            at(&mut m, REST, t + ms(120)),
             vec![ControllerEvent::Action(Action::Chainring)]
         );
         assert_eq!(m.next_deadline(), None);
-        assert_eq!(m.tick(t + ms(2000)), vec![]);
+        // A second quick tap is a second front shift.
+        assert_eq!(at(&mut m, A, t + ms(250)), vec![]);
+        assert_eq!(
+            at(&mut m, REST, t + ms(330)),
+            vec![ControllerEvent::Action(Action::Chainring)]
+        );
     }
     #[test]
     fn zwift_click_v2_a_long_press_toggles_the_interface() {
@@ -1107,9 +1109,40 @@ mod tests {
         );
         assert_eq!(m.next_deadline(), None);
     }
+    /// The Click V2 profile with a double press on A, for the gesture timing.
+    fn click_with_double_press() -> PacketMap {
+        let Some(mut p) = builtin_controllers()
+            .into_iter()
+            .find(|p| p.label.starts_with("Zwift Click V2"))
+        else {
+            panic!("Zwift Click V2 not built in")
+        };
+        if let Some(a) = p.buttons.as_mut().and_then(|b| b.extra.last_mut()) {
+            a.double_press = Some(Command::Key("7".into()));
+        }
+        let Ok(m) = p.packet_map() else {
+            panic!("map rejected")
+        };
+        m
+    }
     #[test]
-    fn zwift_click_v2_a_double_press_sends_the_emote_and_no_chainring() {
-        let mut m = builtin("Zwift Click V2");
+    fn with_a_double_press_a_tap_waits_for_the_window() {
+        let mut m = click_with_double_press();
+        let t = Instant::now();
+        assert_eq!(at(&mut m, A, t), vec![]);
+        assert_eq!(at(&mut m, REST, t + ms(120)), vec![]);
+        assert_eq!(m.next_deadline(), Some(t + ms(120) + DOUBLE_PRESS));
+        assert_eq!(m.tick(t + ms(300)), vec![]);
+        assert_eq!(
+            m.tick(t + ms(120) + DOUBLE_PRESS),
+            vec![ControllerEvent::Action(Action::Chainring)]
+        );
+        assert_eq!(m.next_deadline(), None);
+        assert_eq!(m.tick(t + ms(2000)), vec![]);
+    }
+    #[test]
+    fn a_double_press_sends_its_key_and_no_tap() {
+        let mut m = click_with_double_press();
         let t = Instant::now();
         assert_eq!(at(&mut m, A, t), vec![]);
         assert_eq!(at(&mut m, REST, t + ms(100)), vec![]);

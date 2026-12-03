@@ -204,7 +204,7 @@ impl ControllersTab {
         ui.label(
             RichText::new(
                 "Zwift Click V2: the right puck works (+ harder, B easier, Y/Z steer, A \
-                 chainring, long A interface, double A emote); its left puck, the \
+                 chainring, long A interface); its left puck, the \
                  first Zwift Click, Play and Ride, SRAM AXS and others with encrypted or two-way \
                  protocols are not supported yet.",
             )
