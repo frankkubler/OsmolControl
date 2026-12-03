@@ -329,6 +329,7 @@ was ignored. To look at raw messages, use the command line tool: `bikectl scan`,
 | *Still looking for a trainer* | Pedal to wake it. Disconnect it from MyWhoosh, Zwift or phone apps. Check Bluetooth is on. |
 | *No controller yet* | Press a button to wake it. With a trainer the ride starts anyway and OsmolControl keeps looking: the controller joins within about 30 s of a press. Meanwhile use the on-screen buttons. |
 | *Controller out of reach* | The controller stopped answering (a Zwift Click probably sleeps after a while without a press). The ride goes on; press one of its buttons and it comes back within about 30 s. |
+| *Trainer out of reach* | The trainer stopped answering for a minute or more (a KICKR goes to sleep during a pause without pedalling). The ride goes on and MyWhoosh stays connected; pedal a few strokes and OsmolControl takes the trainer back within about 30 s. |
 | MyWhoosh does not list OsmolControl under LAN | Both devices on the same network; allow OsmolControl in the firewall (Windows asks; Linux with ufw: the Log shows the exact command). On a managed computer try **Controller only** mode. |
 | Hard gears feel like they "let go" | Use the big chainring on the real bike. |
 | Gears do nothing in MyWhoosh | Mode must be *OsmolControl gears*, and MyWhoosh's Virtual Shifting off. During ERG workouts gears pause by design. |
