@@ -23,6 +23,8 @@ const LOG_LINES: usize = 200;
 const SCAN_SECONDS: u64 = 5;
 /// Rest between the scans that look for a controller still asleep when the ride started.
 const LATE_SCAN_PAUSE: Duration = Duration::from_secs(10);
+/// The same for a heart rate sensor; longer, since without a strap the search lasts the ride.
+const STRAP_SCAN_PAUSE: Duration = Duration::from_secs(30);
 /// Trainer telemetry older than this is not shown or used.
 pub const TELEMETRY_MAX_AGE: Duration = Duration::from_secs(3);
 /// Heart rate older than this is not shown.
@@ -454,11 +456,12 @@ async fn run_controller(
     Ok(())
 }
 
-/// Keep a controller for the whole ride. Starting from `first` (or a search when there is none),
-/// `run` reads it until the ride stops or the link is given up; then the search starts again,
-/// so a Zwift Click asleep after minutes without a press comes back on its next press instead of
-/// ending the ride. Returns when the ride stops, or with `run`'s error (a broken profile).
-async fn keep_controller<T, F, FFut, R, RFut>(
+/// Keep a controller or a heart rate sensor for the whole ride. Starting from `first` (or a
+/// search when there is none), `run` reads it until the ride stops or the link is given up; then
+/// the search starts again, so a Zwift Click asleep after minutes without a press, or a strap
+/// switched on late, joins instead of being missed or ending the ride. Returns when the ride
+/// stops, or with `run`'s error (a broken controller profile).
+async fn keep_device<T, F, FFut, R, RFut>(
     stopped: watch::Receiver<bool>,
     first: Option<T>,
     pause: Duration,
@@ -834,24 +837,38 @@ async fn session(
         log(status, "Still looking for a controller.");
     };
 
+    // The trainer may advertise a Heart Rate service too; it is never taken for the strap.
+    let trainer_device = trainer.as_ref().map(|(p, _)| p.clone());
     let strap = find_strap(settings.heart_rate, trainer.is_some(), status, || {
-        bike_ble::find_heart_rate(&adapter, SCAN_SECONDS)
+        bike_ble::find_heart_rate(&adapter, SCAN_SECONDS, trainer_device.as_ref())
     })
     .await;
 
     let mut jobs = JoinSet::new();
     let shifting = shifter.is_some();
+    // The controller and strap searches during the ride scan one at a time.
+    let scanning = Arc::new(tokio::sync::Mutex::new(()));
+    let strap_adapter = adapter.clone();
     let (events, event_rx) = mpsc::channel(128);
     controller_events(&mut jobs, status, event_rx, shifting);
     {
         // Without a controller yet (only possible with a trainer), the ride goes on and the
         // controller joins when it wakes; one that is lost later is searched for again.
-        let (s, a, r) = (status.clone(), actions.clone(), stopped.clone());
+        let (s, a, r, lock) = (
+            status.clone(),
+            actions.clone(),
+            stopped.clone(),
+            scanning.clone(),
+        );
         jobs.spawn(async move {
-            let find = || bike_ble::find_known_controller(&adapter, SCAN_SECONDS, &profiles);
+            let (adapter, profiles, lock) = (&adapter, &profiles, &lock);
+            let find = move || async move {
+                let _one_scan = lock.lock().await;
+                bike_ble::find_known_controller(adapter, SCAN_SECONDS, profiles).await
+            };
             let run =
                 |found| run_controller(s.clone(), found, events.clone(), a.clone(), r.clone());
-            keep_controller(r.clone(), controller, LATE_SCAN_PAUSE, find, run).await
+            keep_device(r.clone(), controller, LATE_SCAN_PAUSE, find, run).await
         });
     }
     if mode != Mode::OsmolGears {
@@ -926,9 +943,26 @@ async fn session(
             advertise: true,
         };
         let mut gatt = bridge::mirror(&snapshot);
-        if let Some(p) = strap {
+        if settings.heart_rate {
+            // Offered from the start, so a strap switched on mid-ride needs no restart: MyWhoosh
+            // keeps the paired "OsmolControl HR" and the readings start when the strap joins.
             gatt.services.push(bridge::heart_rate_service());
-            heart_rate(&mut jobs, status, p, to_app.clone(), stopped.clone());
+            let (s, to_app, r) = (status.clone(), to_app.clone(), stopped.clone());
+            jobs.spawn(async move {
+                let (adapter, lock, status) = (&strap_adapter, &scanning, &s);
+                let trainer = trainer_device.as_ref();
+                let find = move || async move {
+                    let _one_scan = lock.lock().await;
+                    let found = bike_ble::find_heart_rate(adapter, SCAN_SECONDS, trainer).await?;
+                    Ok(found.map(|(p, name)| {
+                        log(status, format!("Found heart rate sensor {name}."));
+                        status.send_modify(|st| st.heart_rate.name = Some(name));
+                        p
+                    }))
+                };
+                let run = |p| relay_heart_rate(s.clone(), p, to_app.clone(), r.clone());
+                keep_device(r.clone(), strap, STRAP_SCAN_PAUSE, find, run).await
+            });
         }
         let (active, links) = watch::channel(0);
         watch_links(&mut jobs, status, links, |s, n| s.app_trainer_links = n);
@@ -1023,7 +1057,7 @@ where
         Ok(None) => {
             log(
                 status,
-                "No heart rate sensor found; continuing without one.",
+                "No heart rate sensor yet; it joins once it is on and worn.",
             );
             None
         }
@@ -1034,24 +1068,18 @@ where
     }
 }
 
-/// Relay the strap's measurements to the app. Losing the strap is logged and never ends the ride.
-fn heart_rate(
-    jobs: &mut JoinSet<Result<()>>,
-    status: &StatusTx,
+/// Relay the strap's measurements to the app until the ride stops or the strap is given up.
+/// Losing the strap is logged and never ends the ride; the caller searches for it again.
+async fn relay_heart_rate(
+    status: StatusTx,
     strap: bike_ble::Peripheral,
     to_app: broadcast::Sender<(uuid::Uuid, Vec<u8>)>,
     stop: watch::Receiver<bool>,
-) {
+) -> Result<()> {
     let (events, mut event_rx) = mpsc::channel(64);
-    let monitor_status = status.clone();
-    jobs.spawn(async move {
-        if let Err(e) = bike_ble::monitor(strap, events, None, None, stop).await {
-            log(&monitor_status, format!("Heart rate sensor lost: {e:#}"));
-        }
-        Ok(())
-    });
-    let status = status.clone();
-    jobs.spawn(async move {
+    let watching = stop.clone();
+    let monitor = bike_ble::monitor(strap, events, None, None, stop);
+    let relay = async {
         while let Some(e) = event_rx.recv().await {
             match e["event"].as_str() {
                 Some("connected") => {
@@ -1080,8 +1108,19 @@ fn heart_rate(
                 _ => {}
             }
         }
-        Ok(())
-    });
+    };
+    // The monitor owns the event sender, so the relay ends with it.
+    let (result, ()) = tokio::join!(monitor, relay);
+    if let Err(e) = result
+        && !*watching.borrow()
+    {
+        status.send_modify(|s| s.heart_rate.connected = false);
+        log(
+            &status,
+            format!("Heart rate sensor lost ({e:#}); it joins again once it is on and worn."),
+        );
+    }
+    Ok(())
 }
 
 async fn finish(mut jobs: JoinSet<Result<()>>, stop: watch::Sender<bool>) -> Result<()> {
@@ -1340,7 +1379,7 @@ mod tests {
             }
             async { Ok(()) }
         };
-        let result = keep_controller(stopped, Some(1), LATE_SCAN_PAUSE, find, run).await;
+        let result = keep_device(stopped, Some(1), LATE_SCAN_PAUSE, find, run).await;
         assert!(result.is_ok());
         assert_eq!(runs, vec![1, 2, 3]);
         assert_eq!(searches.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -1351,7 +1390,7 @@ mod tests {
         let (_stop, stopped) = watch::channel(false);
         let find = || async { Ok(None::<usize>) };
         let run = |_: usize| async { Err(anyhow!("bad mask")) };
-        let result = keep_controller(stopped, Some(1), LATE_SCAN_PAUSE, find, run).await;
+        let result = keep_device(stopped, Some(1), LATE_SCAN_PAUSE, find, run).await;
         assert!(result.is_err());
     }
 

@@ -40,7 +40,7 @@ pub struct Snapshot {
 
 /// Scan once for any device advertising Fitness Machine (FTMS); strongest signal wins.
 pub async fn find_trainer(a: &Adapter, seconds: u64) -> Result<Option<(Peripheral, String)>> {
-    find_service(a, seconds, sig(FTMS), false).await
+    find_service(a, seconds, sig(FTMS), false, None).await
 }
 
 pub(crate) fn sig(short: u16) -> Uuid {

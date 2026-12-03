@@ -101,10 +101,11 @@ replaces OsmolControl and the launcher.
      the Power Source (trainer).
    - MyWhoosh on the same Linux PC (installed by `install.sh`): tap **BLE** and choose
      **OsmolControl** as the Power Source.
-   - **Heart rate:** put the strap on (moisten the electrodes) *before* pressing Start ride;
-     OsmolControl looks for it once, right after the controller, if *Use a heart rate strap* is
-     on in Settings. On Linux pick **OsmolControl
-     HR** as the Heart Rate source under **BLE**. Over LAN MyWhoosh may offer **OsmolControl**
+   - **Heart rate:** with *Use a heart rate strap* on in Settings, OsmolControl offers a heart
+     rate source from the start of the ride and looks for the strap (or an arm sensor such as a
+     Polar OH1) right after the controller, then every 35 s or so during the ride until it is on
+     and worn; a strap lost mid-ride is searched for again. On Linux pick **OsmolControl
+     HR** as the Heart Rate source under **BLE**, once: the readings start when the strap joins. Over LAN MyWhoosh may offer **OsmolControl**
      itself as the heart rate source (not tested yet).
 6. **Turn off Virtual Shifting in MyWhoosh's settings**, so only one app shifts.
 7. **Ride.** Shift with the controller, the **− Easier / Harder +** buttons, or the
@@ -172,8 +173,9 @@ other desktops use *Keep above others* if it hides behind a fullscreen game.
   grade. MyWhoosh only passes half of its grade on to the trainer; OsmolControl undoes that, so
   **Real road 100 %** rides the grade shown in MyWhoosh. Drag the slider or pick a preset:
   Recovery 25 %, Easy 50 %, Moderate 75 %, Real road 100 %, Hard 125 %, Brutal 150 %.
-- **Heart rate:** *Use a heart rate strap* (on by default). Turn it off to skip the strap search
-  when you ride without one; the ride then starts a few seconds sooner.
+- **Heart rate:** *Use a heart rate strap* (on by default). Turn it off when you ride without
+  one: the ride starts a few seconds sooner, no Bluetooth search runs for a strap during the
+  ride, and MyWhoosh is offered no **OsmolControl HR** source.
 - **Network address:** leave on *Automatic* unless your computer has several networks.
 - **Bluetooth adapter:** only change with several Bluetooth adapters.
 - **Version:** the installed version and **Check for updates**; see [Updating](#updating).
