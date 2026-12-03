@@ -152,6 +152,10 @@ pub async fn adapters() -> Result<Vec<String>> {
     Ok(out)
 }
 /// Scan for `seconds`, then return every known device with its advertisement.
+///
+/// The devices are read before the scan stops: BlueZ clears every device's signal strength
+/// (RSSI) when discovery ends, and searches that only take devices on air now, or rank them by
+/// signal, need it. A device seen in this scan has an RSSI; one BlueZ only remembers has none.
 async fn scan_devices(
     a: &Adapter,
     seconds: u64,
@@ -161,10 +165,19 @@ async fn scan_devices(
         _ = tokio::time::sleep(Duration::from_secs(seconds)) => false,
         _ = tokio::signal::ctrl_c() => true,
     };
+    let found = if cancelled {
+        Ok(vec![])
+    } else {
+        read_devices(a).await
+    };
+    // Stopped even when reading failed, so the adapter is not left scanning.
     bounded("stop scan", a.stop_scan()).await?;
     if cancelled {
         bail!("scan cancelled");
     }
+    found
+}
+async fn read_devices(a: &Adapter) -> Result<Vec<(Peripheral, PeripheralProperties)>> {
     let mut found = vec![];
     for p in bounded("list peripherals", a.peripherals()).await? {
         if let Some(props) = bounded("read advertisement", p.properties()).await? {
@@ -206,16 +219,21 @@ pub async fn find(a: &Adapter, selector: &str, seconds: u64) -> Result<Periphera
     matches.pop().ok_or_else(|| anyhow!("device disappeared"))
 }
 /// One bounded scan for devices advertising `service`; strongest signal wins. With `on_air`,
-/// devices BlueZ only remembers from earlier (no signal in this scan) are skipped.
+/// devices BlueZ only remembers from earlier (no signal in this scan) are skipped. `skip` is
+/// left out, e.g. the trainer already in use.
 pub(crate) async fn find_service(
     a: &Adapter,
     seconds: u64,
     service: Uuid,
     on_air: bool,
+    skip: Option<&Peripheral>,
 ) -> Result<Option<(Peripheral, String)>> {
     let mut best: Option<(i16, Peripheral, String)> = None;
     for (p, props) in scan_devices(a, seconds).await? {
-        if !props.services.contains(&service) || (on_air && props.rssi.is_none()) {
+        if !props.services.contains(&service)
+            || (on_air && props.rssi.is_none())
+            || skip.is_some_and(|s| s.id() == p.id())
+        {
             continue;
         }
         let rssi = props.rssi.unwrap_or(i16::MIN);
@@ -226,9 +244,15 @@ pub(crate) async fn find_service(
     }
     Ok(best.map(|(_, p, n)| (p, n)))
 }
-/// One bounded scan for a heart rate sensor (Heart Rate service) that is on air now.
-pub async fn find_heart_rate(a: &Adapter, seconds: u64) -> Result<Option<(Peripheral, String)>> {
-    find_service(a, seconds, trainer::sig(0x180d), true).await
+/// One bounded scan for a heart rate sensor (Heart Rate service) that is on air now. Some
+/// trainers (a Wahoo KICKR CORE, for one) advertise a Heart Rate service too; pass the trainer
+/// in use as `trainer` so it is never taken for the strap.
+pub async fn find_heart_rate(
+    a: &Adapter,
+    seconds: u64,
+    trainer: Option<&Peripheral>,
+) -> Result<Option<(Peripheral, String)>> {
+    find_service(a, seconds, trainer::sig(0x180d), true, trainer).await
 }
 /// One bounded scan for any of `profiles`; `None` if nothing known is advertising.
 pub async fn find_known_controller(
