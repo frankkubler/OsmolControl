@@ -14,6 +14,10 @@ use tokio::task::JoinSet;
 
 pub mod bridge;
 pub mod keys;
+pub mod routes;
+
+/// The road-ahead engine, for front ends that draw it.
+pub use bike_terrain;
 
 /// DirCon port used by Wahoo trainers; MyWhoosh discovers it over mDNS anyway.
 pub const DIRCON_PORT: u16 = 36866;
@@ -107,6 +111,9 @@ impl CustomGears {
 /// it writes over FTMS is half of the one on its screen.
 pub const MYWHOOSH_GRADE_SHARE: f64 = 0.5;
 
+/// Lengths offered for the road ahead in the overlay, in metres; 0 turns it off.
+pub const ROAD_AHEAD_CHOICES: [u16; 4] = [0, 100, 200, 500];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -129,6 +136,8 @@ pub struct Settings {
     /// Look for a heart rate strap and pass its readings to MyWhoosh. On by default, so
     /// settings saved before this option existed keep the strap.
     pub heart_rate: bool,
+    /// Metres of road ahead drawn in the overlay; 0 = off (no road is recorded either).
+    pub road_ahead_m: u16,
 }
 
 impl Default for Settings {
@@ -144,6 +153,7 @@ impl Default for Settings {
             favorites: Vec::new(),
             controller: None,
             heart_rate: true,
+            road_ahead_m: 200,
         }
     }
 }
@@ -261,6 +271,8 @@ pub struct Status {
     pub control: Control,
     pub grade_percent: Option<f64>,
     pub target_w: Option<i16>,
+    /// The next metres of road, while MyWhoosh sends its road and the road ahead is on.
+    pub road_ahead: Option<bike_terrain::RoadAhead>,
     pub last_action: Option<(Action, Instant)>,
     pub log: VecDeque<String>,
     /// Total log lines ever written, so readers can print only new ones.
@@ -607,11 +619,10 @@ fn controller_events(
     });
 }
 
-/// Where users add controller profiles: `controllers.json` in the app's config folder
-/// (`%APPDATA%\OsmolControl` on Windows, `$XDG_CONFIG_HOME/osmolcontrol` or
-/// `~/.config/osmolcontrol` elsewhere).
-pub fn controllers_file() -> Option<std::path::PathBuf> {
-    let dir = if cfg!(windows) {
+/// The app's config folder: `%APPDATA%\OsmolControl` on Windows, `$XDG_CONFIG_HOME/osmolcontrol`
+/// or `~/.config/osmolcontrol` elsewhere.
+pub fn config_dir() -> Option<std::path::PathBuf> {
+    Some(if cfg!(windows) {
         std::path::PathBuf::from(std::env::var_os("APPDATA")?).join(APP_NAME)
     } else {
         std::env::var_os("XDG_CONFIG_HOME")
@@ -620,8 +631,12 @@ pub fn controllers_file() -> Option<std::path::PathBuf> {
                 std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
             })?
             .join("osmolcontrol")
-    };
-    Some(dir.join("controllers.json"))
+    })
+}
+
+/// Where users add controller profiles: `controllers.json` in [`config_dir`].
+pub fn controllers_file() -> Option<std::path::PathBuf> {
+    Some(config_dir()?.join("controllers.json"))
 }
 
 /// The user's profiles from [`controllers_file`]; none when the file does not exist yet.
@@ -725,6 +740,7 @@ pub async fn run(
         s.heart_rate.connected = false;
         s.app_trainer_links = 0;
         s.app_controller_links = 0;
+        s.road_ahead = None;
         s.error = result.as_ref().err().map(|e| format!("{e:#}"));
     });
     match &result {
@@ -966,6 +982,22 @@ async fn session(
             });
         }
         let router = bridge::Router::new(snapshot.limits, shifter);
+        let terrain = (settings.road_ahead_m > 0).then(|| {
+            let routes = routes::load();
+            log(
+                status,
+                format!(
+                    "Road ahead: {} m; {} stored route{}.",
+                    settings.road_ahead_m,
+                    routes.len(),
+                    if routes.len() == 1 { "" } else { "s" }
+                ),
+            );
+            bridge::Terrain::new(
+                bike_terrain::Tracker::new(routes, settings.mass_kg),
+                f64::from(settings.road_ahead_m),
+            )
+        });
         let channels = bridge::Channels {
             app_writes,
             from_trainer: from_trainer_rx,
@@ -973,6 +1005,7 @@ async fn session(
             to_trainer,
             actions: shifting.then(|| actions.subscribe()),
             status: status.clone(),
+            terrain,
         };
         jobs.spawn(bridge::run(router, channels, stopped.clone()));
         let config = bike_dircon::Config {

@@ -1,15 +1,35 @@
-//! Compact always-on-top window for riding: gear, power, cadence, grade, heart rate. Drag it
-//! anywhere.
+//! Compact always-on-top window for riding: gear, power, cadence, grade, heart rate and the
+//! road ahead. Drag it anywhere.
 use crate::backend::Backend;
 use crate::{ACCENT, MUTED};
-use bike_session::{Mode, Status};
+use bike_session::{Mode, Settings, Status};
 use eframe::egui::{self, RichText};
 
-pub const SIZE: [f32; 2] = [300.0, 150.0];
 const TITLE: &str = "OsmolControl overlay";
+/// Height of the road ahead in the overlay.
+const ROAD_HEIGHT: f32 = 140.0;
+
+/// Metres of road ahead the overlay draws with `settings`: none in Controller only mode, where
+/// OsmolControl never sees MyWhoosh's road.
+pub fn road_ahead_m(settings: &Settings) -> u16 {
+    if settings.mode == Mode::ControllerOnly {
+        0
+    } else {
+        settings.road_ahead_m
+    }
+}
+
+/// Window size, taller with the road ahead (`road_ahead_m` > 0).
+pub fn size(road_ahead_m: u16) -> [f32; 2] {
+    if road_ahead_m > 0 {
+        [300.0, 150.0 + ROAD_HEIGHT + 6.0]
+    } else {
+        [300.0, 150.0]
+    }
+}
 
 /// Returns false when the user closed the overlay.
-pub fn show(ctx: &egui::Context, status: &Status, backend: &Backend) -> bool {
+pub fn show(ctx: &egui::Context, status: &Status, backend: &Backend, road_ahead_m: u16) -> bool {
     let mut open = true;
     // On X11 the window starts hidden and is shown once it is an on-screen display (window
     // types only count when a window is mapped). (last pass drawn, shown)
@@ -22,7 +42,7 @@ pub fn show(ctx: &egui::Context, status: &Status, backend: &Backend) -> bool {
     let mut shown = (shown && last + 1 >= pass) || !lift();
     let mut builder = egui::ViewportBuilder::default()
         .with_title(TITLE)
-        .with_inner_size(SIZE)
+        .with_inner_size(size(road_ahead_m))
         .with_always_on_top()
         .with_decorations(false)
         .with_resizable(false)
@@ -44,7 +64,7 @@ pub fn show(ctx: &egui::Context, status: &Status, backend: &Backend) -> bool {
                 }
                 shown = true;
             }
-            panel(ctx, status, backend, &mut open);
+            panel(ctx, status, backend, &mut open, road_ahead_m);
         },
     );
     ctx.data_mut(|d| d.insert_temp(id, (pass, shown)));
@@ -90,7 +110,13 @@ fn lift() -> bool {
 }
 
 /// The overlay's contents, drawn into whichever viewport `ctx` belongs to.
-pub fn panel(ctx: &egui::Context, status: &Status, backend: &Backend, open: &mut bool) {
+pub fn panel(
+    ctx: &egui::Context,
+    status: &Status,
+    backend: &Backend,
+    open: &mut bool,
+    road_ahead_m: u16,
+) {
     egui::CentralPanel::default()
         .frame(
             egui::Frame::default()
@@ -172,6 +198,10 @@ pub fn panel(ctx: &egui::Context, status: &Status, backend: &Backend, open: &mut
                 ui.label(RichText::new(format!("{cadence} rpm")).size(22.0).strong());
                 ui.label(RichText::new(format!("{grade} %")).size(22.0).color(MUTED));
             });
+            if road_ahead_m > 0 {
+                ui.add_space(4.0);
+                crate::road::view(ui, status.road_ahead.as_ref(), ROAD_HEIGHT);
+            }
         });
 }
 
@@ -188,11 +218,14 @@ mod tests {
         let status = Status::default();
         let frame = |events: Vec<egui::Event>| {
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE.into())),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    size(200).into(),
+                )),
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| panel(ctx, &status, &backend, &mut true));
+            let _ = ctx.run(input, |ctx| panel(ctx, &status, &backend, &mut true, 200));
         };
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
@@ -214,10 +247,21 @@ mod tests {
     }
 
     #[test]
+    fn controller_only_rides_keep_the_overlay_compact() {
+        let mut settings = Settings::default();
+        assert_eq!(road_ahead_m(&settings), 200);
+        settings.road_ahead_m = 500;
+        assert_eq!(road_ahead_m(&settings), 500);
+        settings.mode = Mode::ControllerOnly;
+        assert_eq!(road_ahead_m(&settings), 0);
+        assert_eq!(size(road_ahead_m(&settings)), [300.0, 150.0]);
+    }
+
+    #[test]
     fn grabbing_any_text_moves_the_overlay() {
         let overlay = Some(egui::Id::new("overlay-drag"));
-        // The title, the power reading and an empty spot.
-        for at in [(40.0, 20.0), (30.0, 55.0), (150.0, 120.0)] {
+        // The title, the power reading, an empty spot and the road ahead.
+        for at in [(40.0, 20.0), (30.0, 55.0), (150.0, 120.0), (150.0, 230.0)] {
             assert_eq!(drag_from(at.into()), overlay, "grabbed at {at:?}");
         }
     }

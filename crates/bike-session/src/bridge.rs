@@ -6,6 +6,7 @@ use bike_dircon::{Characteristic, Gatt, Service, gatt, sig};
 use bike_gearing::{Gear, Simulation, VirtualShifter};
 use bike_protocol::Action;
 use bike_protocol::ftms_control::{self, Verdict};
+use bike_terrain::{Road, Tracker};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, watch};
 use uuid::Uuid;
@@ -221,6 +222,86 @@ pub struct Channels {
     pub to_trainer: mpsc::Sender<Vec<u8>>,
     pub actions: Option<broadcast::Receiver<(Instant, Action)>>,
     pub status: StatusTx,
+    /// The road ahead, when it is on.
+    pub terrain: Option<Terrain>,
+}
+
+/// Follows the rider on MyWhoosh's road for the overlay's road ahead, and stores the road
+/// when the ride ends if it was not known yet.
+pub struct Terrain {
+    tracker: Tracker,
+    ahead_m: f64,
+    last_tick: Option<Instant>,
+}
+
+impl Terrain {
+    pub fn new(tracker: Tracker, ahead_m: f64) -> Self {
+        Self {
+            tracker,
+            ahead_m,
+            last_tick: None,
+        }
+    }
+
+    /// A control write from MyWhoosh: its road, or a sign that it left road simulation.
+    fn app_write(&mut self, data: &[u8]) {
+        if let Some(s) = Simulation::from_ftms(data) {
+            self.tracker.set_road(Road {
+                // Back to the grade on MyWhoosh's map, which ride files and the overlay use.
+                grade_percent: s.grade_percent / crate::MYWHOOSH_GRADE_SHARE,
+                wind_mps: s.wind_mps,
+                crr: s.crr,
+                cw: s.cw,
+            });
+        } else if matches!(
+            data.first(),
+            Some(
+                &(ftms_control::SET_TARGET_POWER
+                    | ftms_control::SET_TARGET_RESISTANCE
+                    | ftms_control::RESET)
+            )
+        ) {
+            self.tracker.clear_road();
+        }
+    }
+
+    fn tick(&mut self, now: Instant, status: &StatusTx) {
+        let dt = self
+            .last_tick
+            .map_or(0.0, |t| now.duration_since(t).as_secs_f64());
+        self.last_tick = Some(now);
+        // Without fresh trainer data the rider is not pedalling, as far as anyone knows.
+        if !status.borrow().telemetry_fresh() {
+            self.tracker.set_power(0.0);
+        }
+        self.tracker.tick(dt);
+        let ahead = self.tracker.ahead(self.ahead_m);
+        status.send_modify(|s| s.road_ahead = ahead);
+    }
+
+    /// Store the parts of this ride's road that are new.
+    fn finish(&self, status: &StatusTx) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        for road in self.tracker.finish(crate::routes::ride_name(now)) {
+            Self::store(&road, status);
+        }
+    }
+
+    fn store(road: &bike_terrain::Profile, status: &StatusTx) {
+        match crate::routes::save(road) {
+            Ok(_) => crate::log(
+                status,
+                format!(
+                    "New road stored for the road ahead: {} ({:.1} km).",
+                    road.name,
+                    road.length_m() / 1000.0
+                ),
+            ),
+            Err(e) => crate::log(status, format!("This ride's road was not stored: {e:#}")),
+        }
+    }
 }
 
 /// Publish what the router knows: control mode, road grade, power target and gear.
@@ -237,11 +318,13 @@ fn publish(router: &Router, status: &StatusTx, grade: Option<f64>, target: Optio
     });
 }
 
-fn telemetry(status: &StatusTx, value: &[u8]) {
+/// Publish trainer telemetry; returns the power reading.
+fn telemetry(status: &StatusTx, value: &[u8]) -> Option<f64> {
     let Ok(v) = bike_protocol::indoor_bike(value) else {
-        return;
+        return None;
     };
     let num = |k: &str| v.get(k).and_then(serde_json::Value::as_f64);
+    let power = num("power_w");
     status.send_modify(|s| {
         s.power_w = v
             .get("power_w")
@@ -251,11 +334,20 @@ fn telemetry(status: &StatusTx, value: &[u8]) {
         s.speed_kmh = num("speed_kmh");
         s.telemetry_at = Some(Instant::now());
     });
+    power
 }
 
-pub async fn run(
+pub async fn run(router: Router, mut ch: Channels, stop: watch::Receiver<bool>) -> Result<()> {
+    let result = relay(router, &mut ch, stop).await;
+    if let Some(terrain) = ch.terrain.take() {
+        terrain.finish(&ch.status);
+    }
+    result
+}
+
+async fn relay(
     mut router: Router,
-    mut ch: Channels,
+    ch: &mut Channels,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
     publish(&router, &ch.status, None, None);
@@ -280,6 +372,9 @@ pub async fn run(
                     .and(router.shifter().and_then(VirtualShifter::grade_percent))
                     .or(grade);
                 tracing::debug!(command = %bike_protocol::hex(&data), ?grade, "app control write");
+                if let Some(terrain) = &mut ch.terrain {
+                    terrain.app_write(&data);
+                }
                 if router.mode() != before && router.shifter().is_some() {
                     crate::log(&ch.status, match router.mode() {
                         Mode::Simulation => "MyWhoosh sends the road again; gears active.",
@@ -297,8 +392,11 @@ pub async fn run(
             }
             n = ch.from_trainer.recv() => match n {
                 Ok((uuid, value)) => {
-                    if uuid == sig(INDOOR_BIKE_DATA) {
-                        telemetry(&ch.status, &value);
+                    if uuid == sig(INDOOR_BIKE_DATA)
+                        && let Some(watts) = telemetry(&ch.status, &value)
+                        && let Some(terrain) = &mut ch.terrain
+                    {
+                        terrain.tracker.set_power(watts);
                     }
                     if router.trainer_notification(uuid, &value, Instant::now()) {
                         let _ = ch.to_app.send((uuid, value));
@@ -313,11 +411,16 @@ pub async fn run(
                     crate::log(&ch.status, format!("Gear {}/{of} ({}x{})", gear.number, gear.chainring, gear.cog));
                     publish(&router, &ch.status, None, None);
                     // Do not wait for the next tick: the trainer gets the new gear's power now.
-                    power_target(&mut router, &ch);
+                    power_target(&mut router, ch);
                     ticker.reset();
                 }
             }
-            _ = ticker.tick() => power_target(&mut router, &ch),
+            _ = ticker.tick() => {
+                power_target(&mut router, ch);
+                if let Some(terrain) = &mut ch.terrain {
+                    terrain.tick(Instant::now(), &ch.status);
+                }
+            }
         }
     }
 }
@@ -664,6 +767,7 @@ mod tests {
                 to_trainer,
                 actions: Some(actions),
                 status: status.clone(),
+                terrain: None,
             },
             stop,
         ));
@@ -743,5 +847,57 @@ mod tests {
                 .unwrap()
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    #[expect(clippy::unwrap_used, reason = "channel plumbing in a test")]
+    async fn road_ahead_follows_mywhoosh_road_and_stops_with_erg() {
+        let (write_tx, app_writes) = mpsc::channel(8);
+        let (trainer_tx, from_trainer) = broadcast::channel(8);
+        let (to_app, _app_rx) = broadcast::channel(8);
+        let (to_trainer, _trainer_rx) = mpsc::channel(8);
+        let status: StatusTx = std::sync::Arc::new(watch::channel(crate::Status::default()).0);
+        let (stop_tx, stop) = watch::channel(false);
+        let job = tokio::spawn(run(
+            router(false),
+            Channels {
+                app_writes,
+                from_trainer,
+                to_app,
+                to_trainer,
+                actions: None,
+                status: status.clone(),
+                terrain: Some(Terrain::new(Tracker::new(vec![], 84.0), 200.0)),
+            },
+            stop,
+        ));
+        trainer_tx
+            .send((sig(INDOOR_BIKE_DATA), PEDALLING.to_vec()))
+            .unwrap();
+        write_tx
+            .send((sig(CONTROL_POINT), SIM.to_vec()))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        {
+            let s = status.borrow();
+            let ahead = s.road_ahead.as_ref().unwrap();
+            // MyWhoosh sent 1.79 %, half of its map's grade; nothing known about this road yet.
+            assert_eq!(ahead.route, None);
+            assert!(
+                (f64::from(ahead.grades[0]) - 3.58).abs() < 1e-3,
+                "{ahead:?}"
+            );
+            assert!(ahead.ridden_m > 0.0);
+        }
+        // ERG: MyWhoosh no longer sends its road.
+        write_tx
+            .send((sig(CONTROL_POINT), vec![0x05, 0xc8, 0]))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(status.borrow().road_ahead, None);
+        stop_tx.send(true).unwrap();
+        assert!(job.await.unwrap().is_ok());
     }
 }

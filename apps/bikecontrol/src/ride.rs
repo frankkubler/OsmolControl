@@ -1,4 +1,4 @@
-//! Ride tab: gear, live numbers, connections and what to do in MyWhoosh.
+//! Ride tab: gear, live numbers, the road ahead, connections and what to do in MyWhoosh.
 use crate::backend::Backend;
 use crate::{ACCENT, MUTED, WARN};
 use bike_session::{Control, Mode, Status};
@@ -210,6 +210,13 @@ pub fn show(ui: &mut egui::Ui, status: &Status, backend: &Backend, running: bool
             ui.label(RichText::new("In this mode MyWhoosh owns the trainer, so live numbers are shown in MyWhoosh.").color(MUTED));
         }
     });
+
+    if status.road_ahead.is_some() {
+        card(ui, |ui| {
+            ui.label(RichText::new("Road ahead").strong());
+            crate::road::view(ui, status.road_ahead.as_ref(), 170.0);
+        });
+    }
 
     card(ui, |ui| {
         ui.label(RichText::new("Connections").strong());

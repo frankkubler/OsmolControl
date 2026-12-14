@@ -125,6 +125,7 @@ replaces OsmolControl and the launcher.
   for. **Mode** shows *Road* (gears active) or *ERG* (MyWhoosh's workout sets the power;
   gears pause).
 - **Heart rate:** from your strap, shown when one was found.
+- **Road ahead:** the next metres of MyWhoosh's road; see [Road ahead](#road-ahead).
 - **Connections:** trainer, controller (with battery), heart rate strap and MyWhoosh, green
   when connected.
 - **In MyWhoosh:** the pairing steps for the selected mode.
@@ -133,11 +134,43 @@ replaces OsmolControl and the launcher.
 
 ![Overlay](images/overlay.png)
 
-Click **Overlay** (top bar) for this small always-on-top window with gear, power, cadence and
-grade. Drag it over MyWhoosh. The **− / +** buttons shift; **🗙** closes it. On Linux
-OsmolControl runs as an X11 window (through XWayland on Wayland desktops), like MyWhoosh under
-Proton, so the overlay stays above the game even in fullscreen on KDE Plasma and GNOME. On
-other desktops use *Keep above others* if it hides behind a fullscreen game.
+Click **Overlay** (top bar) for this small always-on-top window with gear, power, cadence,
+grade and the [road ahead](#road-ahead). Drag it over MyWhoosh. The **− / +** buttons shift;
+**🗙** closes it. On Linux OsmolControl runs as an X11 window (through XWayland on Wayland
+desktops), like MyWhoosh under Proton, so the overlay stays above the game even in fullscreen
+on KDE Plasma and GNOME. On other desktops use *Keep above others* if it hides behind a
+fullscreen game.
+
+### Road ahead
+
+MyWhoosh shows the slope a long way ahead only in a small profile. OsmolControl draws the next
+**100, 200 or 500 m** (Settings, *Road ahead*) as a ribbon in perspective, in the overlay and on
+the Ride tab:
+
+- the road is **raised by its height** above a flat grid at your level: road above the grid
+  climbs, below it descends. Heights are exaggerated so that gentle rises still show;
+- its **colour is the grade**: blue down, green flat, yellow from 2 to 4 %, orange, red from
+  about 10 %, purple from 14 %;
+- the **cross lines** are every 10, 25 or 50 m (labelled every second one), the line above the
+  ribbon sums it up: rise, average and steepest grade.
+
+MyWhoosh only sends the grade under your wheel (about once a second), so the road ahead has
+to be **known beforehand**:
+
+- **Rides:** the roads of a ride that OsmolControl does not know yet (3 km or more) are stored
+  when the ride ends (*Known roads* in Settings), and recognized from the next ride on; roads
+  it already knows are not stored again. On a loop, the second lap is known during the ride
+  already, and the loop is stored once.
+- **Ride files:** drop `.fit` or `.gpx` files of rides you did in MyWhoosh on the window
+  (export them from MyWhoosh, Strava or Garmin Connect), or use
+  `bikectl routes --import <file>`.
+
+OsmolControl finds your place by matching the grades of the last kilometre or two against the
+known roads, so the road ahead appears **1 to 3 km** into a known road, and only once the road
+has had some rises and dips (a long steady climb or a flat road cannot be told apart from
+others). Until then the ribbon is faint and reads *Road not known yet, recording it*. It needs
+OsmolControl as the trainer (in *Controller only* the overlay keeps its compact size) and
+pauses during ERG workouts, when MyWhoosh does not send its road.
 
 ### Gears
 
@@ -173,6 +206,11 @@ other desktops use *Keep above others* if it hides behind a fullscreen game.
   grade. MyWhoosh only passes half of its grade on to the trainer; OsmolControl undoes that, so
   **Real road 100 %** rides the grade shown in MyWhoosh. Drag the slider or pick a preset:
   Recovery 25 %, Easy 50 %, Moderate 75 %, Real road 100 %, Hard 125 %, Brutal 150 %.
+- **Road ahead:** *Off*, *100 m*, *200 m* (default) or *500 m*; see [Road ahead](#road-ahead).
+  *Off* also stops storing new roads.
+- **Known roads:** the roads the road ahead knows, with length, climbing and **Delete**. Drop
+  `.fit`/`.gpx` ride files on the window to add more. They are kept as one small file each in
+  the `routes` folder next to `controllers.json`.
 - **Heart rate:** *Use a heart rate strap* (on by default). Turn it off when you ride without
   one: the ride starts a few seconds sooner, no Bluetooth search runs for a strap during the
   ride, and MyWhoosh is offered no **OsmolControl HR** source.

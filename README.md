@@ -23,6 +23,11 @@ or a 50-speed virtual ladder.
   workouts pass straight through.
 - **Heart rate straps:** any standard Bluetooth strap is passed on to MyWhoosh.
 - **Always-on-top overlay** with gear, power, cadence, grade and heart rate.
+- **Road ahead:** the next 100, 200 or 500 m of MyWhoosh's road as a 3D ribbon coloured by
+  grade, in the overlay and the Ride tab. MyWhoosh only sends the grade under the wheel, so
+  OsmolControl learns each road the first time you ride it (the second lap of a loop is known
+  at once) or from `.fit`/`.gpx` ride files you import, and finds your place on it from the
+  grades of the last kilometre or two.
 - **Safety first:** every trainer command goes through a filter (allowed commands only, clamped
   to the trainer's own limits, rate limited), and the trainer is reset when you stop.
 - **Windows, macOS and Linux.** On Linux, `packaging/linux/install.sh` also installs MyWhoosh
@@ -72,6 +77,7 @@ Linux needs `libdbus-1-dev`/`dbus-devel` and `pkg-config`. The workspace:
 | `bike-dircon` | DirCon (Wahoo Direct Connect) virtual trainer server |
 | `bike-mywhoosh` | OpenBikeControl controller server |
 | `bike-session` | the riding session shared by the GUI and the CLI |
+| `bike-terrain` | road ahead: distance model, route profiles, placing the rider, FIT/GPX import |
 | `bike-update` | updates from GitHub releases, checksum-verified |
 | `apps/bikecontrol` | desktop app (`osmolcontrol`, egui) |
 | `apps/bikectl` | command line tool |

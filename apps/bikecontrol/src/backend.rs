@@ -15,6 +15,8 @@ pub struct Backend {
     status: watch::Receiver<Status>,
     actions: Actions,
     session: Option<(watch::Sender<bool>, JoinHandle<()>)>,
+    /// The settings the last ride started with: changes apply from the next ride.
+    ride: Option<Settings>,
 }
 
 impl Backend {
@@ -38,6 +40,7 @@ impl Backend {
             status,
             actions,
             session: None,
+            ride: None,
         })
     }
 
@@ -79,11 +82,17 @@ impl Backend {
             s.control = bike_session::Control::Simulation;
             s.grade_percent = Some(2.4);
             s.target_w = Some(185);
+            s.road_ahead = Some(demo_road());
         });
     }
 
     pub fn status(&self) -> Status {
         self.status.borrow().clone()
+    }
+
+    /// The settings of the ride under way.
+    pub fn ride_settings(&self) -> Option<&Settings> {
+        self.ride.as_ref().filter(|_| self.running())
     }
 
     pub fn running(&self) -> bool {
@@ -107,6 +116,7 @@ impl Backend {
             };
         });
         let (stop, stopped) = watch::channel(false);
+        self.ride = Some(settings.clone());
         let job = self.runtime.spawn(run(
             settings,
             self.status_tx.clone(),
@@ -145,6 +155,24 @@ impl Backend {
                 .runtime
                 .block_on(async { tokio::time::timeout(Duration::from_secs(4), job).await });
         }
+    }
+}
+
+/// A short climb after a dip, as the road ahead in the demo.
+fn demo_road() -> bike_session::bike_terrain::RoadAhead {
+    let grades = (0..40)
+        .map(|k| {
+            let x = f64::from(k) / 40.0;
+            let climb = 7.5 * (std::f64::consts::PI * (x - 0.3) / 0.7).sin().max(0.0);
+            let dip = -2.5 * (std::f64::consts::PI * x / 0.3).sin().max(0.0) * f64::from(x < 0.3);
+            (2.4 * (1.0 - x).max(0.0) * f64::from(k < 2) + climb + dip) as f32
+        })
+        .collect();
+    bike_session::bike_terrain::RoadAhead {
+        route: Some("Demo road".into()),
+        grades,
+        length_m: 200.0,
+        ridden_m: 12_300.0,
     }
 }
 

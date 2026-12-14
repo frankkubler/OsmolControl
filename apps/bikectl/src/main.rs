@@ -21,6 +21,7 @@ macro_rules! out {
 }
 
 mod gears;
+mod routes;
 mod start;
 
 fn print_line(line: std::fmt::Arguments) {
@@ -135,6 +136,16 @@ enum Command {
         /// Wheel circumference in mm (default from the template: 2136 road, 2200 gravel).
         #[arg(long)]
         wheel_mm: Option<u16>,
+    },
+    /// Roads known for the overlay's road ahead. No arguments lists them.
+    Routes {
+        /// Add the road of these ride files (.fit or .gpx), e.g. exported from MyWhoosh,
+        /// Strava or Garmin Connect.
+        #[arg(long, num_args = 1.., value_name = "FILE")]
+        import: Vec<PathBuf>,
+        /// Delete the stored route with this name.
+        #[arg(long, conflicts_with = "import", value_name = "NAME")]
+        remove: Option<String>,
     },
     /// Decode captured standard BLE bytes offline, e.g. decode 2ad2 4400c409b400fa00.
     Decode { characteristic: String, hex: String },
@@ -336,6 +347,7 @@ async fn main() -> Result<()> {
             rear.as_deref(),
             wheel_mm,
         )?,
+        Command::Routes { import, remove } => routes::run(&import, remove.as_deref())?,
         Command::Update { check, force } => {
             tokio::task::spawn_blocking(move || update(check, force)).await??
         }

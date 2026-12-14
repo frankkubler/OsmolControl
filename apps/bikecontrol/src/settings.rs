@@ -1,8 +1,92 @@
-//! Settings tab: how OsmolControl works with MyWhoosh, rider mass, network and Bluetooth.
+//! Settings tab: how OsmolControl works with MyWhoosh, rider mass, the road ahead, network and
+//! Bluetooth.
 use crate::{MUTED, WARN};
-use bike_session::{Mode, Settings};
+use bike_session::routes::{self, RouteFile};
+use bike_session::{Mode, ROAD_AHEAD_CHOICES, Settings};
 use eframe::egui::{self, RichText};
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
+
+/// Roads known for the road ahead, read from disk when shown and after changes.
+#[derive(Default)]
+pub struct Roads {
+    list: Option<Vec<RouteFile>>,
+    message: Option<String>,
+}
+
+impl Roads {
+    /// Add the roads of dropped ride files.
+    pub fn import(&mut self, files: &[PathBuf], running: bool) {
+        let mut lines = Vec::new();
+        for file in files {
+            let name = file.file_name().map_or_else(
+                || file.display().to_string(),
+                |n| n.to_string_lossy().into(),
+            );
+            match routes::import(file) {
+                Ok((_, road)) => lines.push(format!(
+                    "Added {}: {:.1} km, {:.0} m of climbing.",
+                    road.name,
+                    road.length_m() / 1000.0,
+                    road.climb_m()
+                )),
+                Err(e) => lines.push(format!("{name}: {e:#}")),
+            }
+        }
+        if running {
+            lines.push("New roads are recognized from the next ride.".into());
+        }
+        self.message = Some(lines.join("\n"));
+        self.list = None;
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Known roads").strong());
+        ui.label(
+            RichText::new(
+                "MyWhoosh only sends the grade under your wheel. The road ahead comes from roads \
+                 ridden before: the new roads of a ride are added when it ends, and the second \
+                 lap of a loop is known during the ride. Drop .fit or .gpx ride files on this window \
+                 to add roads you have ridden in MyWhoosh (export them from MyWhoosh, Strava or \
+                 Garmin Connect). It takes 1 to 3 km on a known road to find your place.",
+            )
+            .color(MUTED),
+        );
+        if let Some(message) = &self.message {
+            ui.label(message);
+        }
+        let list = self.list.get_or_insert_with(routes::list);
+        let mut removed = false;
+        if list.is_empty() {
+            ui.label(RichText::new("None yet.").color(MUTED));
+        }
+        egui::Grid::new("roads")
+            .num_columns(4)
+            .spacing([12.0, 4.0])
+            .striped(true)
+            .show(ui, |ui| {
+                for road in list.iter() {
+                    ui.label(&road.name);
+                    ui.label(format!("{:.1} km", road.length_m / 1000.0));
+                    ui.label(format!("{:.0} m up", road.climb_m));
+                    if ui.small_button("Delete").clicked() {
+                        self.message = Some(match routes::remove(&road.path) {
+                            Ok(()) => format!("Deleted {}.", road.name),
+                            Err(e) => format!("{e:#}"),
+                        });
+                        removed = true;
+                    }
+                    ui.end_row();
+                }
+            });
+        if removed {
+            self.list = None;
+        }
+        if let Some(dir) = routes::routes_dir() {
+            ui.label(RichText::new(format!("Stored in {}", dir.display())).color(MUTED));
+        }
+    }
+}
 
 /// Climb difficulty presets, in percent of the real road grade.
 const DIFFICULTY_PRESETS: [(f64, &str); 6] = [
@@ -29,6 +113,7 @@ pub fn show(
     settings: &mut Settings,
     running: bool,
     demo_address: Option<Ipv4Addr>,
+    roads: &mut Roads,
 ) {
     if running {
         ui.label(RichText::new("Changes apply from the next ride.").color(WARN));
@@ -95,6 +180,22 @@ pub fn show(
             });
             ui.end_row();
 
+            ui.label("Road ahead").on_hover_text(
+                "Draw the next metres of MyWhoosh's road in the overlay and the Ride tab, \
+                 coloured by grade. Needs OsmolControl as the trainer (not Controller only).",
+            );
+            ui.horizontal(|ui| {
+                for metres in ROAD_AHEAD_CHOICES {
+                    let label = if metres == 0 {
+                        "Off".to_string()
+                    } else {
+                        format!("{metres} m")
+                    };
+                    ui.selectable_value(&mut settings.road_ahead_m, metres, label);
+                }
+            });
+            ui.end_row();
+
             ui.label("Heart rate");
             ui.checkbox(&mut settings.heart_rate, "Use a heart rate strap")
                 .on_hover_text(
@@ -140,6 +241,8 @@ pub fn show(
         )
         .color(MUTED),
     );
+    ui.separator();
+    roads.show(ui);
     ui.separator();
     if ui.button("Reset to defaults").clicked() {
         *settings = Settings::default();

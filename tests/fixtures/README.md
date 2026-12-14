@@ -12,3 +12,7 @@ Source: local captures (not published). Linux, BlueZ 5.87. Device names/addresse
 
 - **X2 Max**, ThinkRider fw V3.2.3 / hw V1.1.0, steady pedalling at about 60 rpm. FTMS 2AD2 `44009b077c005200` = 19.47 km/h, 62 rpm, 82 W. CP 2A63 `30005300ec01000053763900a4e9` = 83 W, wheel 492 revs @ 30291/2048 s, crank 57 revs @ 59812/1024 s. Used in the `bike-protocol` test `captured_x2_pedalling_frames`.
 - **V100** (advertises `Think VS01-…`), fw V1.0.5, characteristic FEA1. The tester pressed + five times, then − five times, repeatedly (8 + and 7 − groups of 5). Each press produced exactly one frame: `f3050300fb` = shift up (+), `f3050301fc` = shift down (−). No release or repeat frames. Used in the `bike-core` test `captured_v100_clicks`.
+
+## Ride files for the road ahead
+
+- `climb-descent.fit`: synthetic FIT activity written with the Python `fit-tool` package (file id plus 151 `record` messages, distance every 10 m, altitude in the FIT profile's scaled units): 1 km at +5 %, then 500 m at −4 %. Used in the `bike-terrain` test `fit_records_give_the_road`.

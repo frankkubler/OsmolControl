@@ -8,6 +8,7 @@ mod controllers;
 mod gears;
 mod overlay;
 mod ride;
+mod road;
 mod settings;
 mod update;
 #[cfg(target_os = "linux")]
@@ -67,7 +68,7 @@ fn main() -> eframe::Result<()> {
     };
     let viewport = if overlay_preview {
         egui::ViewportBuilder::default()
-            .with_inner_size(overlay::SIZE)
+            .with_inner_size(overlay::size(Settings::default().road_ahead_m))
             .with_decorations(false)
     } else {
         egui::ViewportBuilder::default()
@@ -108,6 +109,7 @@ fn main() -> eframe::Result<()> {
                 overlay,
                 gears: gears::GearsTab::default(),
                 controllers: controllers::ControllersTab::default(),
+                roads: settings::Roads::default(),
                 demo,
                 capture: capture::Capture::new(screenshot),
                 overlay_preview,
@@ -163,6 +165,7 @@ struct App {
     overlay: bool,
     gears: gears::GearsTab,
     controllers: controllers::ControllersTab,
+    roads: settings::Roads,
     demo: bool,
     capture: capture::Capture,
     overlay_preview: bool,
@@ -228,13 +231,31 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let status = self.backend.status();
         if self.overlay_preview {
-            overlay::panel(ctx, &status, &self.backend, &mut true);
+            overlay::panel(
+                ctx,
+                &status,
+                &self.backend,
+                &mut true,
+                overlay::road_ahead_m(&self.settings),
+            );
             if self.capture.step(ctx) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             return;
         }
         let running = self.backend.running();
+        // Ride files dropped on the window add their roads for the road ahead.
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            self.roads.import(&dropped, running);
+            self.tab = Tab::Settings;
+        }
         // Keyboard shifting while the window has focus.
         let (up, down) = ctx.input(|i| {
             (
@@ -269,6 +290,7 @@ impl eframe::App for App {
                             &mut self.settings,
                             running,
                             status.address.filter(|_| self.demo),
+                            &mut self.roads,
                         );
                         ui.separator();
                         self.updater.settings(ui, running);
@@ -281,7 +303,10 @@ impl eframe::App for App {
                 });
         });
         if self.overlay {
-            self.overlay = overlay::show(ctx, &status, &self.backend);
+            // The ride under way keeps the road ahead it started with.
+            let ride = self.backend.ride_settings().unwrap_or(&self.settings);
+            let road_ahead_m = overlay::road_ahead_m(ride);
+            self.overlay = overlay::show(ctx, &status, &self.backend, road_ahead_m);
         }
         if self.capture.step(ctx) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -320,10 +345,11 @@ mod tests {
     /// A symbol missing from egui's built-in fonts is drawn as an empty box.
     #[test]
     fn every_symbol_in_the_interface_has_a_glyph() {
-        const SOURCES: [&str; 9] = [
+        const SOURCES: [&str; 10] = [
             include_str!("main.rs"),
             include_str!("overlay.rs"),
             include_str!("ride.rs"),
+            include_str!("road.rs"),
             include_str!("gears.rs"),
             include_str!("settings.rs"),
             include_str!("controllers.rs"),
