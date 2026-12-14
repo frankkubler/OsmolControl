@@ -15,6 +15,24 @@ pub fn active() -> bool {
     *ACTIVE.get_or_init(|| std::env::var_os("DISPLAY").is_some() && x11rb::connect(None).is_ok())
 }
 
+/// Whether the X server offers a 32-bit visual, the kind a window needs to show what lies behind
+/// it. Asking OpenGL for a transparent window without one stops the app at startup.
+pub fn argb_visual() -> bool {
+    use x11rb::protocol::xproto::VisualClass;
+    static ARGB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ARGB.get_or_init(|| {
+        let Ok((conn, screen)) = x11rb::connect(None) else {
+            return false;
+        };
+        conn.setup().roots[screen]
+            .allowed_depths
+            .iter()
+            .filter(|d| d.depth == 32)
+            .flat_map(|d| &d.visuals)
+            .any(|v| v.class == VisualClass::TRUE_COLOR)
+    })
+}
+
 /// Mark this process's still unmapped top-level window `title` as an on-screen display that
 /// stays above others. Both are properties, which window managers read when the window is
 /// mapped; requests sent while it is hidden are ignored. Window managers without the KDE type

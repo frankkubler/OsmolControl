@@ -55,7 +55,13 @@ fn save(path: &Path, image: &egui::ColorImage) -> anyhow::Result<()> {
     let mut encoder = png::Encoder::new(file, u32::try_from(w)?, u32::try_from(h)?);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
-    let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+    // egui's colours are premultiplied; PNG keeps the colour apart from the alpha (a see-through
+    // overlay background would come out too dark).
+    let rgba: Vec<u8> = image
+        .pixels
+        .iter()
+        .flat_map(|c| c.to_srgba_unmultiplied())
+        .collect();
     encoder.write_header()?.write_image_data(&rgba)?;
     Ok(())
 }

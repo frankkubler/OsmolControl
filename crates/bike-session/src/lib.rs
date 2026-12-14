@@ -138,6 +138,9 @@ pub struct Settings {
     pub heart_rate: bool,
     /// Metres of road ahead drawn in the overlay; 0 = off (no road is recorded either).
     pub road_ahead_m: u16,
+    /// Opacity of the overlay's background, in percent (100 = solid). Its text, buttons and
+    /// road ahead stay solid, so the game shows through around them.
+    pub overlay_background_percent: u8,
 }
 
 impl Default for Settings {
@@ -154,6 +157,7 @@ impl Default for Settings {
             controller: None,
             heart_rate: true,
             road_ahead_m: 200,
+            overlay_background_percent: 100,
         }
     }
 }
@@ -1282,6 +1286,10 @@ mod tests {
         let partial: Settings = serde_json::from_str(r#"{"mass_kg": 70.0}"#).unwrap_or_default();
         assert_eq!((partial.mass_kg, partial.mode), (70.0, Mode::OsmolGears));
         assert_eq!(partial.controller, None);
+        assert_eq!(
+            partial.overlay_background_percent, 100,
+            "settings saved before it"
+        );
         assert!(s.drivetrain().is_ok());
         let custom = Settings {
             gears: GearSource::Custom(CustomGears {

@@ -196,6 +196,29 @@ pub fn show(
             });
             ui.end_row();
 
+            ui.label("Overlay background").on_hover_text(
+                "How solid the overlay's background is: lower lets MyWhoosh show through. The \
+                 numbers, buttons and road ahead stay solid. Applies at once, even during a ride.",
+            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().slider_width = 240.0;
+                let available = crate::overlay::transparency();
+                ui.add_enabled(
+                    available,
+                    egui::Slider::new(&mut settings.overlay_background_percent, 0..=100)
+                        .step_by(5.0)
+                        .suffix(" %"),
+                );
+                if !available {
+                    ui.label(RichText::new("Solid on this desktop").color(MUTED))
+                        .on_hover_text(
+                            "A see-through overlay needs Linux with X11 (XWayland counts) and a \
+                             desktop that blends windows, such as KDE Plasma or GNOME.",
+                        );
+                }
+            });
+            ui.end_row();
+
             ui.label("Heart rate");
             ui.checkbox(&mut settings.heart_rate, "Use a heart rate strap")
                 .on_hover_text(

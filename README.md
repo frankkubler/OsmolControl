@@ -22,7 +22,8 @@ or a 50-speed virtual ladder.
 - **Real road feel:** MyWhoosh's slope, your weight and your gear set the target power; ERG
   workouts pass straight through.
 - **Heart rate straps:** any standard Bluetooth strap is passed on to MyWhoosh.
-- **Always-on-top overlay** with gear, power, cadence, grade and heart rate.
+- **Always-on-top overlay** with gear, power, cadence, grade and heart rate; its background
+  can be made see-through (Linux, X11).
 - **Road ahead:** the next 100, 200 or 500 m of MyWhoosh's road as a 3D ribbon coloured by
   grade, in the overlay and the Ride tab. MyWhoosh only sends the grade under the wheel, so
   OsmolControl learns each road the first time you ride it (the second lap of a loop is known

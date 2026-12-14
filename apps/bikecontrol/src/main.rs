@@ -79,6 +79,11 @@ fn main() -> eframe::Result<()> {
     if let Some(icon) = icon() {
         viewport = viewport.with_icon(icon);
     }
+    // Every window shares the OpenGL setup chosen for this one: it must allow transparency for
+    // the overlay's see-through background. The main window stays solid (see `clear_color`).
+    if overlay::transparency() {
+        viewport = viewport.with_transparent(true);
+    }
     let options = eframe::NativeOptions {
         viewport,
         event_loop_builder: prefer_x11(),
@@ -237,6 +242,7 @@ impl eframe::App for App {
                 &self.backend,
                 &mut true,
                 overlay::road_ahead_m(&self.settings),
+                overlay::background_percent(&self.settings),
             );
             if self.capture.step(ctx) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -306,13 +312,25 @@ impl eframe::App for App {
             // The ride under way keeps the road ahead it started with.
             let ride = self.backend.ride_settings().unwrap_or(&self.settings);
             let road_ahead_m = overlay::road_ahead_m(ride);
-            self.overlay = overlay::show(ctx, &status, &self.backend, road_ahead_m);
+            // Its background follows the settings at once.
+            let background = overlay::background_percent(&self.settings);
+            self.overlay = overlay::show(ctx, &status, &self.backend, road_ahead_m, background);
         }
         if self.capture.step(ctx) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         // Telemetry goes stale without new data; refresh the display regularly.
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
+    /// Solid behind the main window, which may be transparent (see `main`); the overlay preview
+    /// shows its background as it is.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if self.overlay_preview {
+            [0.0; 4]
+        } else {
+            visuals.panel_fill.to_normalized_gamma_f32()
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

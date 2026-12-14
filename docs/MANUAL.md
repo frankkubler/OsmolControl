@@ -139,7 +139,8 @@ grade and the [road ahead](#road-ahead). Drag it over MyWhoosh. The **− / +** 
 **🗙** closes it. On Linux OsmolControl runs as an X11 window (through XWayland on Wayland
 desktops), like MyWhoosh under Proton, so the overlay stays above the game even in fullscreen
 on KDE Plasma and GNOME. On other desktops use *Keep above others* if it hides behind a
-fullscreen game.
+fullscreen game. To see the game through it, lower *Overlay background* in Settings: the
+background fades while the numbers, buttons and road ahead stay solid.
 
 ### Road ahead
 
@@ -208,6 +209,11 @@ pauses during ERG workouts, when MyWhoosh does not send its road.
   Recovery 25 %, Easy 50 %, Moderate 75 %, Real road 100 %, Hard 125 %, Brutal 150 %.
 - **Road ahead:** *Off*, *100 m*, *200 m* (default) or *500 m*; see [Road ahead](#road-ahead).
   *Off* also stops storing new roads.
+- **Overlay background:** how solid the overlay's background is, from 100 % (solid, default)
+  down to 0 % (only the numbers, buttons and road ahead show over the game). It applies at
+  once, even during a ride. It needs Linux with X11 (XWayland counts) and a desktop that blends
+  windows, such as KDE Plasma or GNOME; elsewhere the slider is greyed out and reads *Solid on
+  this desktop*.
 - **Known roads:** the roads the road ahead knows, with length, climbing and **Delete**. Drop
   `.fit`/`.gpx` ride files on the window to add more. They are kept as one small file each in
   the `routes` folder next to `controllers.json`.

@@ -19,6 +19,31 @@ pub fn road_ahead_m(settings: &Settings) -> u16 {
     }
 }
 
+/// Whether the overlay's background can let the game show through: on X11 with a 32-bit visual
+/// (a compositing desktop then blends it). Elsewhere it stays solid.
+pub fn transparency() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::x11::active() && crate::x11::argb_visual();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Opacity of the overlay's background with `settings`, in percent: solid where the window
+/// cannot be transparent.
+pub fn background_percent(settings: &Settings) -> u8 {
+    if transparency() {
+        settings.overlay_background_percent.min(100)
+    } else {
+        100
+    }
+}
+
+/// The overlay's background at `percent` opacity.
+fn background(percent: u8) -> egui::Color32 {
+    let alpha = (f32::from(percent.min(100)) * 2.55).round() as u8;
+    egui::Color32::from_rgba_unmultiplied(0x14, 0x16, 0x1a, alpha)
+}
+
 /// Window size, taller with the road ahead (`road_ahead_m` > 0).
 pub fn size(road_ahead_m: u16) -> [f32; 2] {
     if road_ahead_m > 0 {
@@ -28,8 +53,15 @@ pub fn size(road_ahead_m: u16) -> [f32; 2] {
     }
 }
 
-/// Returns false when the user closed the overlay.
-pub fn show(ctx: &egui::Context, status: &Status, backend: &Backend, road_ahead_m: u16) -> bool {
+/// Returns false when the user closed the overlay. `background_percent`: see
+/// [`background_percent`].
+pub fn show(
+    ctx: &egui::Context,
+    status: &Status,
+    backend: &Backend,
+    road_ahead_m: u16,
+    background_percent: u8,
+) -> bool {
     let mut open = true;
     // On X11 the window starts hidden and is shown once it is an on-screen display (window
     // types only count when a window is mapped). (last pass drawn, shown)
@@ -46,6 +78,7 @@ pub fn show(ctx: &egui::Context, status: &Status, backend: &Backend, road_ahead_
         .with_always_on_top()
         .with_decorations(false)
         .with_resizable(false)
+        .with_transparent(transparency())
         .with_visible(shown);
     if let Some(icon) = crate::icon() {
         builder = builder.with_icon(icon);
@@ -64,7 +97,14 @@ pub fn show(ctx: &egui::Context, status: &Status, backend: &Backend, road_ahead_
                 }
                 shown = true;
             }
-            panel(ctx, status, backend, &mut open, road_ahead_m);
+            panel(
+                ctx,
+                status,
+                backend,
+                &mut open,
+                road_ahead_m,
+                background_percent,
+            );
         },
     );
     ctx.data_mut(|d| d.insert_temp(id, (pass, shown)));
@@ -109,18 +149,20 @@ fn lift() -> bool {
     false
 }
 
-/// The overlay's contents, drawn into whichever viewport `ctx` belongs to.
+/// The overlay's contents, drawn into whichever viewport `ctx` belongs to, on a background of
+/// `background_percent` opacity.
 pub fn panel(
     ctx: &egui::Context,
     status: &Status,
     backend: &Backend,
     open: &mut bool,
     road_ahead_m: u16,
+    background_percent: u8,
 ) {
     egui::CentralPanel::default()
         .frame(
             egui::Frame::default()
-                .fill(egui::Color32::from_rgb(0x14, 0x16, 0x1a))
+                .fill(background(background_percent))
                 .inner_margin(10),
         )
         .show(ctx, |ui| {
@@ -225,7 +267,9 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| panel(ctx, &status, &backend, &mut true, 200));
+            let _ = ctx.run(input, |ctx| {
+                panel(ctx, &status, &backend, &mut true, 200, 100);
+            });
         };
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
@@ -255,6 +299,19 @@ mod tests {
         settings.mode = Mode::ControllerOnly;
         assert_eq!(road_ahead_m(&settings), 0);
         assert_eq!(size(road_ahead_m(&settings)), [300.0, 150.0]);
+    }
+
+    #[test]
+    fn the_background_follows_its_opacity() {
+        assert_eq!(background(100), egui::Color32::from_rgb(0x14, 0x16, 0x1a));
+        assert_eq!(background(0).a(), 0);
+        assert_eq!(background(50).a(), 128);
+        assert_eq!(background(250), background(100), "beyond 100 % stays solid");
+        let mut settings = Settings::default();
+        assert_eq!(background_percent(&settings), 100);
+        settings.overlay_background_percent = 40;
+        let expected = if transparency() { 40 } else { 100 };
+        assert_eq!(background_percent(&settings), expected);
     }
 
     #[test]
