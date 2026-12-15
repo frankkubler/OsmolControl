@@ -99,8 +99,9 @@ bikectl routes --import ride1.fit climb.gpx      # add the roads of ride files
 bikectl routes --remove "Ride 2026-12-14 17:05 UTC"
 ```
 
-Routes are JSON files in `routes/` next to `controllers.json`: a name and the grade every 5 m
-in hundredths of a percent. Ride files are read from their `record` distance and
+Routes are JSON files in `routes/` next to `controllers.json`, or in its subfolders (up to 4
+levels, hidden folders left out; the list groups them by folder): a name and the grade every
+5 m in hundredths of a percent. Ride files are read from their `record` distance and
 (enhanced) altitude (FIT) or track points (GPX); altitude is smoothed over ±20 m. Matching is
 tuned with `cargo run --release -p bike-terrain --example terrain_eval [texture] [--files]`,
 which reports wrong placements on unknown random roads and how soon and how well known ones

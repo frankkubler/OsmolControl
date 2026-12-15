@@ -43,12 +43,21 @@ pub fn run(import: &[PathBuf], remove: Option<&str>) -> Result<()> {
             "No stored routes yet. Rides on new roads are added when they end; import ride files with `bikectl routes --import <file.fit|file.gpx>`."
         );
     }
+    let mut shown = None;
     for r in &stored {
+        if shown != Some(&r.folder) {
+            shown = Some(&r.folder);
+            if !r.folder.is_empty() {
+                out!("{}/", r.folder);
+            }
+        }
+        let indent = if r.folder.is_empty() { "" } else { "  " };
         out!(
-            "{:<40} {:>6.1} km {:>6.0} m climbing",
+            "{indent}{:<width$} {:>6.1} km {:>6.0} m climbing",
             r.name,
             r.length_m / 1000.0,
-            r.climb_m
+            r.climb_m,
+            width = 48 - indent.len()
         );
     }
     out!("Folder: {}", folder());

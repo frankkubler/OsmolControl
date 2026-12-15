@@ -216,7 +216,9 @@ pauses during ERG workouts, when MyWhoosh does not send its road.
   this desktop*.
 - **Known roads:** the roads the road ahead knows, with length, climbing and **Delete**. Drop
   `.fit`/`.gpx` ride files on the window to add more. They are kept as one small file each in
-  the `routes` folder next to `controllers.json`.
+  the `routes` folder next to `controllers.json`. Its subfolders are read too, so the roads can
+  be sorted, say one folder per MyWhoosh world; each subfolder is a group you can open in the
+  list. New roads, from rides or dropped files, go to the `routes` folder itself.
 - **Heart rate:** *Use a heart rate strap* (on by default). Turn it off when you ride without
   one: the ride starts a few seconds sooner, no Bluetooth search runs for a strap during the
   ride, and MyWhoosh is offered no **OsmolControl HR** source.

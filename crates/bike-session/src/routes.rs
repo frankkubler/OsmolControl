@@ -1,9 +1,13 @@
 //! Stored roads for the road ahead: one JSON file per route in the `routes` folder next to
-//! `controllers.json`. The roads of a ride that were not stored yet are added when it ends; FIT
-//! and GPX ride files can be imported.
+//! `controllers.json`, or in its subfolders (one per MyWhoosh world, say). The roads of a ride
+//! that were not stored yet are added when it ends; FIT and GPX ride files can be imported.
+//! Both go to the `routes` folder itself.
 use anyhow::{Context, Result, anyhow, bail};
 use bike_terrain::Profile;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+/// Subfolders of the routes folder are searched this deep.
+const MAX_DEPTH: usize = 4;
 
 /// `routes` in the app's config folder.
 pub fn routes_dir() -> Option<PathBuf> {
@@ -18,6 +22,8 @@ fn dir() -> Result<PathBuf> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RouteFile {
     pub path: PathBuf,
+    /// The subfolder holding it, e.g. `France`; empty in the routes folder itself.
+    pub folder: String,
     pub name: String,
     pub length_m: f64,
     pub climb_m: f64,
@@ -28,7 +34,7 @@ pub fn load() -> Vec<Profile> {
     dir().map(|d| load_in(&d)).unwrap_or_default()
 }
 
-/// Stored routes by name, with their files.
+/// Stored routes by folder (the routes folder itself first), then by name, with their files.
 pub fn list() -> Vec<RouteFile> {
     dir().map(|d| list_in(&d)).unwrap_or_default()
 }
@@ -44,7 +50,7 @@ pub fn import(file: &Path) -> Result<(PathBuf, Profile)> {
     Ok((save(&profile)?, profile))
 }
 
-/// Delete a stored route; only files in the routes folder.
+/// Delete a stored route; only files in the routes folder or its subfolders.
 pub fn remove(file: &Path) -> Result<()> {
     remove_in(&dir()?, file)
 }
@@ -76,17 +82,30 @@ pub fn read_ride_file(file: &Path) -> Result<Profile> {
     Ok(profile)
 }
 
+/// The `.json` files of `dir` and its subfolders. Hidden folders and links to folders are left
+/// out.
 fn route_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut files: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "json"))
-        .collect();
+    let mut files = Vec::new();
+    collect_route_files(dir, 0, &mut files);
     files.sort();
     files
+}
+
+fn collect_route_files(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let hidden = entry.file_name().to_string_lossy().starts_with('.');
+            if !hidden && depth < MAX_DEPTH {
+                collect_route_files(&path, depth + 1, files);
+            }
+        } else if path.extension().is_some_and(|e| e == "json") {
+            files.push(path);
+        }
+    }
 }
 
 fn read(file: &Path) -> Result<Profile> {
@@ -110,15 +129,21 @@ fn list_in(dir: &Path) -> Vec<RouteFile> {
         .into_iter()
         .filter_map(|path| {
             let p = read(&path).ok()?;
+            let folder = path
+                .parent()
+                .and_then(|parent| parent.strip_prefix(dir).ok())
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default();
             Some(RouteFile {
                 name: p.name.clone(),
+                folder,
                 length_m: p.length_m(),
                 climb_m: p.climb_m(),
                 path,
             })
         })
         .collect();
-    routes.sort_by_key(|r| r.name.to_lowercase());
+    routes.sort_by_key(|r| (r.folder.to_lowercase(), r.name.to_lowercase()));
     routes
 }
 
@@ -157,10 +182,10 @@ fn save_in(dir: &Path, profile: &Profile) -> Result<PathBuf> {
 }
 
 fn remove_in(dir: &Path, file: &Path) -> Result<()> {
-    let inside = file
-        .parent()
-        .zip(Some(dir))
-        .is_some_and(|(parent, dir)| parent == dir);
+    let inside = file.strip_prefix(dir).is_ok_and(|rest| {
+        rest.components().next().is_some()
+            && rest.components().all(|c| matches!(c, Component::Normal(_)))
+    });
     if !inside || file.extension().is_none_or(|e| e != "json") {
         bail!("{} is not a stored route", file.display());
     }
@@ -209,6 +234,37 @@ mod tests {
         assert!(remove_in(&dir, &second).is_ok());
         assert!(remove_in(&dir, Path::new("/etc/passwd")).is_err());
         assert_eq!(list_in(&dir).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn subfolders_are_read_and_listed_by_folder() {
+        let dir = std::env::temp_dir().join(format!("osmol-route-folders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ride = Profile::from_grades("Ride 2026-12-14 17:05 UTC", vec![2.0; 400]);
+        let col = Profile::from_grades("Col du Galibier (France)", vec![7.0; 400]);
+        let cedar = Profile::from_grades("Cedar Ascent (Lebanon)", vec![6.0; 400]);
+        let top = save_in(&dir, &ride).unwrap_or_else(|e| panic!("{e:#}"));
+        let france = save_in(&dir.join("France"), &col).unwrap_or_else(|e| panic!("{e:#}"));
+        assert!(save_in(&dir.join("Lebanon"), &cedar).is_ok());
+        assert!(save_in(&dir.join(".trash"), &cedar).is_ok());
+        assert_eq!(load_in(&dir).len(), 3);
+        let listed: Vec<_> = list_in(&dir)
+            .into_iter()
+            .map(|r| (r.folder, r.name))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                (String::new(), ride.name.clone()),
+                ("France".into(), col.name.clone()),
+                ("Lebanon".into(), cedar.name.clone()),
+            ]
+        );
+        assert!(remove_in(&dir, &france).is_ok());
+        assert!(remove_in(&dir, &dir.join("Lebanon/../../escape.json")).is_err());
+        assert_eq!(list_in(&dir).len(), 2);
+        assert!(top.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

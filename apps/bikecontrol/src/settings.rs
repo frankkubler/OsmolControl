@@ -60,32 +60,68 @@ impl Roads {
         if list.is_empty() {
             ui.label(RichText::new("None yet.").color(MUTED));
         }
-        egui::Grid::new("roads")
-            .num_columns(4)
-            .spacing([12.0, 4.0])
-            .striped(true)
-            .show(ui, |ui| {
-                for road in list.iter() {
-                    ui.label(&road.name);
-                    ui.label(format!("{:.1} km", road.length_m / 1000.0));
-                    ui.label(format!("{:.0} m up", road.climb_m));
-                    if ui.small_button("Delete").clicked() {
-                        self.message = Some(match routes::remove(&road.path) {
-                            Ok(()) => format!("Deleted {}.", road.name),
-                            Err(e) => format!("{e:#}"),
-                        });
-                        removed = true;
-                    }
-                    ui.end_row();
-                }
-            });
+        // The list comes sorted by folder, the routes folder itself first.
+        let mut groups: Vec<(&str, Vec<&RouteFile>)> = Vec::new();
+        for road in list.iter() {
+            match groups.last_mut() {
+                Some((folder, roads)) if *folder == road.folder => roads.push(road),
+                _ => groups.push((&road.folder, vec![road])),
+            }
+        }
+        for (folder, roads) in &groups {
+            if folder.is_empty() {
+                removed |= road_grid(ui, folder, roads, &mut self.message);
+            } else {
+                egui::CollapsingHeader::new(format!("{folder} ({})", roads.len()))
+                    .id_salt(("road folder", folder))
+                    .show(ui, |ui| {
+                        removed |= road_grid(ui, folder, roads, &mut self.message);
+                    });
+            }
+        }
         if removed {
             self.list = None;
         }
         if let Some(dir) = routes::routes_dir() {
-            ui.label(RichText::new(format!("Stored in {}", dir.display())).color(MUTED));
+            ui.label(
+                RichText::new(format!(
+                    "Stored in {}; its subfolders (one per MyWhoosh world, say) are read too.",
+                    dir.display()
+                ))
+                .color(MUTED),
+            );
         }
     }
+}
+
+/// The roads of one folder, with a Delete button each; true when one was deleted.
+fn road_grid(
+    ui: &mut egui::Ui,
+    folder: &str,
+    roads: &[&RouteFile],
+    message: &mut Option<String>,
+) -> bool {
+    let mut removed = false;
+    egui::Grid::new(("roads", folder))
+        .num_columns(4)
+        .spacing([12.0, 4.0])
+        .striped(true)
+        .show(ui, |ui| {
+            for road in roads {
+                ui.label(&road.name);
+                ui.label(format!("{:.1} km", road.length_m / 1000.0));
+                ui.label(format!("{:.0} m up", road.climb_m));
+                if ui.small_button("Delete").clicked() {
+                    *message = Some(match routes::remove(&road.path) {
+                        Ok(()) => format!("Deleted {}.", road.name),
+                        Err(e) => format!("{e:#}"),
+                    });
+                    removed = true;
+                }
+                ui.end_row();
+            }
+        });
+    removed
 }
 
 /// Climb difficulty presets, in percent of the real road grade.
